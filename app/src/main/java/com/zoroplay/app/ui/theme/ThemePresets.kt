@@ -1,0 +1,283 @@
+package com.zoroplay.app.ui.theme
+
+import android.content.Context
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class ZoroThemePreset(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val isDark: Boolean,
+    val background: Color,
+    val surface: Color,
+    val solidCard: Color,
+    val accent: Color,
+    val accentSecondary: Color,
+    val ambientPrimary: Color,
+    val ambientSecondary: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val glassTintLight: Color,
+    val glassTintMedium: Color,
+    val glassTintDark: Color,
+    val glassBorderTop: Color,
+    val glassBorderBottom: Color
+)
+
+object ZoroThemes {
+    val Midnight = ZoroThemePreset(
+        id = "midnight",
+        name = "Midnight Glass",
+        subtitle = "Obsidian & cyan glow",
+        isDark = true,
+        background = Color(0xFF06070B),
+        surface = Color(0xFF0E111A),
+        solidCard = Color(0xFF141824),
+        accent = Color(0xFF5CE1E6),
+        accentSecondary = Color(0xFF8C7BFF),
+        ambientPrimary = Color(0xFF8C7BFF),
+        ambientSecondary = Color(0xFF5CE1E6),
+        textPrimary = Color(0xFFF6F7FB),
+        textSecondary = Color(0xFFA9B0C3),
+        textMuted = Color(0xFF6B7389),
+        glassTintLight = Color(0x28FFFFFF),
+        glassTintMedium = Color(0x1CFFFFFF),
+        glassTintDark = Color(0x88101420),
+        glassBorderTop = Color(0x55FFFFFF),
+        glassBorderBottom = Color(0x14FFFFFF)
+    )
+
+    val Light = ZoroThemePreset(
+        id = "light",
+        name = "Pure Light",
+        subtitle = "Frosted daylight iOS",
+        isDark = false,
+        background = Color(0xFFF2F5FA),
+        surface = Color(0xFFFFFFFF),
+        solidCard = Color(0xFFFFFFFF),
+        accent = Color(0xFF007AFF),
+        accentSecondary = Color(0xFF5E5CE6),
+        ambientPrimary = Color(0xFF93C5FD),
+        ambientSecondary = Color(0xFFC4B5FD),
+        textPrimary = Color(0xFF0F172A),
+        textSecondary = Color(0xFF475569),
+        textMuted = Color(0xFF94A3B8),
+        glassTintLight = Color(0xBBFFFFFF),
+        glassTintMedium = Color(0x88FFFFFF),
+        glassTintDark = Color(0x66E2E8F0),
+        glassBorderTop = Color(0xDDFFFFFF),
+        glassBorderBottom = Color(0x330F172A)
+    )
+
+    val Amoled = ZoroThemePreset(
+        id = "amoled",
+        name = "AMOLED Black",
+        subtitle = "True pitch black OLED",
+        isDark = true,
+        background = Color(0xFF000000),
+        surface = Color(0xFF08080A),
+        solidCard = Color(0xFF101014),
+        accent = Color(0xFF1ED760),
+        accentSecondary = Color(0xFF38BDF8),
+        ambientPrimary = Color(0xFF0F3D24),
+        ambientSecondary = Color(0xFF0C2A3B),
+        textPrimary = Color(0xFFFFFFFF),
+        textSecondary = Color(0xFFB3B3B8),
+        textMuted = Color(0xFF6B6B73),
+        glassTintLight = Color(0x20FFFFFF),
+        glassTintMedium = Color(0x14FFFFFF),
+        glassTintDark = Color(0xAA050507),
+        glassBorderTop = Color(0x40FFFFFF),
+        glassBorderBottom = Color(0x10FFFFFF)
+    )
+
+    val Aurora = ZoroThemePreset(
+        id = "aurora",
+        name = "Aurora",
+        subtitle = "Northern lights teal",
+        isDark = true,
+        background = Color(0xFF040D10),
+        surface = Color(0xFF091B20),
+        solidCard = Color(0xFF0E262C),
+        accent = Color(0xFF2DD4BF),
+        accentSecondary = Color(0xFF4ADE80),
+        ambientPrimary = Color(0xFF0D9488),
+        ambientSecondary = Color(0xFF22C55E),
+        textPrimary = Color(0xFFECFEFF),
+        textSecondary = Color(0xFF99D5CE),
+        textMuted = Color(0xFF5A8D87),
+        glassTintLight = Color(0x26CCFBF1),
+        glassTintMedium = Color(0x185EEAD4),
+        glassTintDark = Color(0x8806191D),
+        glassBorderTop = Color(0x5599F6E4),
+        glassBorderBottom = Color(0x162DD4BF)
+    )
+
+    val Sunset = ZoroThemePreset(
+        id = "sunset",
+        name = "Sunset Velvet",
+        subtitle = "Warm rose & amber",
+        isDark = true,
+        background = Color(0xFF10070D),
+        surface = Color(0xFF1D0E18),
+        solidCard = Color(0xFF281321),
+        accent = Color(0xFFFF7A90),
+        accentSecondary = Color(0xFFFFB86C),
+        ambientPrimary = Color(0xFFE11D48),
+        ambientSecondary = Color(0xFFF59E0B),
+        textPrimary = Color(0xFFFFF5F7),
+        textSecondary = Color(0xFFD6B2BE),
+        textMuted = Color(0xFF8C6472),
+        glassTintLight = Color(0x26FFE4E6),
+        glassTintMedium = Color(0x18FDA4AF),
+        glassTintDark = Color(0x881B0C16),
+        glassBorderTop = Color(0x55FECDD3),
+        glassBorderBottom = Color(0x18FB7185)
+    )
+
+    val Cyber = ZoroThemePreset(
+        id = "cyber",
+        name = "Cyber Neon",
+        subtitle = "Electric magenta & ice",
+        isDark = true,
+        background = Color(0xFF090414),
+        surface = Color(0xFF130826),
+        solidCard = Color(0xFF1C0C36),
+        accent = Color(0xFFFF2EC4),
+        accentSecondary = Color(0xFF00F0FF),
+        ambientPrimary = Color(0xFFD946EF),
+        ambientSecondary = Color(0xFF06B6D4),
+        textPrimary = Color(0xFFFDF4FF),
+        textSecondary = Color(0xFFCBB2E0),
+        textMuted = Color(0xFF7E6199),
+        glassTintLight = Color(0x28F5D0FE),
+        glassTintMedium = Color(0x1AD946EF),
+        glassTintDark = Color(0x88120724),
+        glassBorderTop = Color(0x66F0ABFC),
+        glassBorderBottom = Color(0x2200F0FF)
+    )
+
+    val Ocean = ZoroThemePreset(
+        id = "ocean",
+        name = "Oceanic Depth",
+        subtitle = "Deep navy & arctic blue",
+        isDark = true,
+        background = Color(0xFF040A16),
+        surface = Color(0xFF0A162B),
+        solidCard = Color(0xFF10213D),
+        accent = Color(0xFF38BDF8),
+        accentSecondary = Color(0xFF818CF8),
+        ambientPrimary = Color(0xFF2563EB),
+        ambientSecondary = Color(0xFF0EA5E9),
+        textPrimary = Color(0xFFF0F9FF),
+        textSecondary = Color(0xFF9EC5E5),
+        textMuted = Color(0xFF5D7FA0),
+        glassTintLight = Color(0x26E0F2FE),
+        glassTintMedium = Color(0x1838BDF8),
+        glassTintDark = Color(0x88081428),
+        glassBorderTop = Color(0x55BAE6FD),
+        glassBorderBottom = Color(0x1838BDF8)
+    )
+
+    val all: List<ZoroThemePreset> = listOf(Midnight, Light, Amoled, Aurora, Sunset, Cyber, Ocean)
+
+    fun byId(id: String?): ZoroThemePreset = all.firstOrNull { it.id == id } ?: Midnight
+}
+
+enum class AudioQuality(val label: String, val maxBitrateBps: Int) {
+    HIGH("High (Best)", Int.MAX_VALUE),
+    MEDIUM("Medium (~128k)", 140_000),
+    DATA_SAVER("Data Saver (~64k)", 75_000)
+}
+
+data class AppearanceState(
+    val themeId: String = ZoroThemes.Midnight.id,
+    val liquidGlassEnabled: Boolean = true,
+    val dynamicAlbumColors: Boolean = true,
+    val audioQuality: AudioQuality = AudioQuality.HIGH,
+    val autoPlayRadio: Boolean = true,
+    val skipSilence: Boolean = false,
+    val usePythonResolver: Boolean = false,
+    val resolverUrl: String = "http://10.0.2.2:8765"
+) {
+    val preset: ZoroThemePreset get() = ZoroThemes.byId(themeId)
+}
+
+val LocalZoroTheme = compositionLocalOf { ZoroThemes.Midnight }
+val LocalLiquidGlassEnabled = compositionLocalOf { true }
+
+class AppearancePreferences(context: Context) {
+    private val prefs = context.getSharedPreferences("zoroplay_appearance", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(
+        AppearanceState(
+            themeId = prefs.getString(KEY_THEME, ZoroThemes.Midnight.id) ?: ZoroThemes.Midnight.id,
+            liquidGlassEnabled = prefs.getBoolean(KEY_GLASS, true),
+            dynamicAlbumColors = prefs.getBoolean(KEY_DYNAMIC_COLORS, true),
+            audioQuality = runCatching {
+                AudioQuality.valueOf(prefs.getString(KEY_QUALITY, AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name)
+            }.getOrDefault(AudioQuality.HIGH),
+            autoPlayRadio = prefs.getBoolean(KEY_AUTO_RADIO, true),
+            skipSilence = prefs.getBoolean(KEY_SKIP_SILENCE, false),
+            usePythonResolver = prefs.getBoolean(KEY_USE_RESOLVER, false),
+            resolverUrl = prefs.getString(KEY_RESOLVER_URL, "http://10.0.2.2:8765") ?: "http://10.0.2.2:8765"
+        )
+    )
+    val state: StateFlow<AppearanceState> = _state.asStateFlow()
+
+    fun setTheme(themeId: String) {
+        prefs.edit().putString(KEY_THEME, themeId).apply()
+        _state.value = _state.value.copy(themeId = themeId)
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS, enabled).apply()
+        _state.value = _state.value.copy(liquidGlassEnabled = enabled)
+    }
+
+    fun setDynamicAlbumColors(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLORS, enabled).apply()
+        _state.value = _state.value.copy(dynamicAlbumColors = enabled)
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        prefs.edit().putString(KEY_QUALITY, quality.name).apply()
+        _state.value = _state.value.copy(audioQuality = quality)
+    }
+
+    fun setAutoPlayRadio(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RADIO, enabled).apply()
+        _state.value = _state.value.copy(autoPlayRadio = enabled)
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SKIP_SILENCE, enabled).apply()
+        _state.value = _state.value.copy(skipSilence = enabled)
+    }
+
+    fun setUsePythonResolver(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_RESOLVER, enabled).apply()
+        _state.value = _state.value.copy(usePythonResolver = enabled)
+    }
+
+    fun setResolverUrl(url: String) {
+        prefs.edit().putString(KEY_RESOLVER_URL, url.trim()).apply()
+        _state.value = _state.value.copy(resolverUrl = url.trim())
+    }
+
+    companion object {
+        private const val KEY_THEME = "theme_id"
+        private const val KEY_GLASS = "liquid_glass_enabled"
+        private const val KEY_DYNAMIC_COLORS = "dynamic_album_colors"
+        private const val KEY_QUALITY = "audio_quality"
+        private const val KEY_AUTO_RADIO = "auto_play_radio"
+        private const val KEY_SKIP_SILENCE = "skip_silence"
+        private const val KEY_USE_RESOLVER = "use_python_resolver"
+        private const val KEY_RESOLVER_URL = "resolver_url"
+    }
+}

@@ -1,0 +1,430 @@
+package com.zoroplay.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.zoroplay.app.ui.components.LiquidGlassSurface
+import com.zoroplay.app.ui.theme.AppearanceState
+import com.zoroplay.app.ui.theme.AudioQuality
+import com.zoroplay.app.ui.theme.LocalZoroTheme
+import com.zoroplay.app.ui.theme.ZoroThemePreset
+import com.zoroplay.app.ui.theme.ZoroThemes
+
+@Composable
+fun SettingsScreen(
+    appearance: AppearanceState,
+    isSignedIn: Boolean,
+    cacheSizeBytes: Long,
+    onBack: () -> Unit,
+    onToggleLiquidGlass: (Boolean) -> Unit,
+    onToggleDynamicColors: (Boolean) -> Unit,
+    onSelectTheme: (String) -> Unit,
+    onSelectAudioQuality: (AudioQuality) -> Unit,
+    onToggleAutoPlayRadio: (Boolean) -> Unit,
+    onToggleSkipSilence: (Boolean) -> Unit,
+    onClearCache: () -> Unit,
+    onTogglePythonResolver: (Boolean) -> Unit,
+    onResolverUrlChange: (String) -> Unit,
+    onAccountClick: () -> Unit
+) {
+    val active = LocalZoroTheme.current
+    val cacheMb = "%.1f MB".format(cacheSizeBytes / (1024.0 * 1024.0))
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 180.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidGlassSurface(shape = RoundedCornerShape(14.dp), onClick = onBack) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = active.textPrimary)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Settings", style = MaterialTheme.typography.displaySmall, color = active.textPrimary)
+                    Text("Customize ZoroPlay", style = MaterialTheme.typography.bodyMedium, color = active.textSecondary)
+                }
+            }
+        }
+
+        // APPEARANCE
+        item { SectionHeader("Appearance") }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Liquid Glass",
+                subtitle = if (appearance.liquidGlassEnabled) "Translucent frosted glow" else "Flat solid cards (fastest)",
+                checked = appearance.liquidGlassEnabled,
+                onCheckedChange = onToggleLiquidGlass
+            )
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.ColorLens,
+                title = "Dynamic Album Colors",
+                subtitle = "Tint backdrop from current song cover",
+                checked = appearance.dynamicAlbumColors,
+                onCheckedChange = onToggleDynamicColors
+            )
+        }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Theme Preset", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(ZoroThemes.all, key = { it.id }) { preset ->
+                            ThemeSwatchChip(
+                                preset = preset,
+                                selected = appearance.themeId == preset.id,
+                                onClick = { onSelectTheme(preset.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // PLAYBACK & AUDIO
+        item { SectionHeader("Playback & Audio") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.GraphicEq, null, tint = active.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Audio Quality", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                            Text("Applies to newly played tracks", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AudioQuality.entries) { q ->
+                            val selected = appearance.audioQuality == q
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = if (selected) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
+                                onClick = { onSelectAudioQuality(q) }
+                            ) {
+                                Text(
+                                    text = q.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) active.accent else active.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.Radio,
+                title = "Auto-Play Radio",
+                subtitle = "Queue similar songs automatically",
+                checked = appearance.autoPlayRadio,
+                onCheckedChange = onToggleAutoPlayRadio
+            )
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.Speed,
+                title = "Skip Silence",
+                subtitle = "Trim quiet gaps in audio playback",
+                checked = appearance.skipSilence,
+                onCheckedChange = onToggleSkipSilence
+            )
+        }
+
+        // CACHE & STORAGE
+        item { SectionHeader("Cache & Storage") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Storage, null, tint = active.accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Audio Cache", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("$cacheMb used / 512 MB max", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+                    }
+                    Button(
+                        onClick = onClearCache,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = active.glassTintLight,
+                            contentColor = active.textPrimary
+                        )
+                    ) {
+                        Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear")
+                    }
+                }
+            }
+        }
+
+        // STREAM ENGINE
+        item { SectionHeader("Stream Engine") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Dns, null, tint = active.accentSecondary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Python Resolver", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                            Text(
+                                if (appearance.usePythonResolver) "Using self-hosted yt-dlp server"
+                                else "Off — using NewPipeExtractor on-device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = active.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = appearance.usePythonResolver,
+                            onCheckedChange = onTogglePythonResolver,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = active.background,
+                                checkedTrackColor = active.accentSecondary
+                            )
+                        )
+                    }
+                    if (appearance.usePythonResolver) {
+                        OutlinedTextField(
+                            value = appearance.resolverUrl,
+                            onValueChange = onResolverUrlChange,
+                            label = { Text("Server URL (http://PC_IP:8765)") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = active.accentSecondary,
+                                unfocusedBorderColor = active.glassBorderTop,
+                                focusedTextColor = active.textPrimary,
+                                unfocusedTextColor = active.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        // ACCOUNT & ABOUT
+        item { SectionHeader("Account & About") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp), onClick = onAccountClick) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.AccountCircle,
+                        contentDescription = null,
+                        tint = if (isSignedIn) active.accent else active.textPrimary
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isSignedIn) "Google Account Connected" else "Sign in to YouTube Music",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = active.textPrimary
+                        )
+                        Text(
+                            if (isSignedIn) "Tap to manage or sign out" else "Sync liked songs & playlists",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = active.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("ZoroPlay v0.1.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text(
+                            "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = active.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    val active = LocalZoroTheme.current
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        color = active.accent,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingsToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val active = LocalZoroTheme.current
+    LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, tint = active.accent)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = active.background,
+                    checkedTrackColor = active.accent
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatchChip(
+    preset: ZoroThemePreset,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val active = LocalZoroTheme.current
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(18.dp),
+        tint = if (selected) active.accent.copy(alpha = 0.24f) else active.glassTintMedium,
+        onClick = onClick
+    ) {
+        Column(
+            modifier = Modifier
+                .width(96.dp)
+                .padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(preset.background, preset.accent, preset.accentSecondary)
+                        )
+                    )
+                    .border(1.5.dp, preset.glassBorderTop, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = active.textPrimary, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text(
+                preset.name.substringBefore(" "),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) active.accent else active.textPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}

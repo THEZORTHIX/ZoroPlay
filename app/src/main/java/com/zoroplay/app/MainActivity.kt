@@ -1,0 +1,347 @@
+package com.zoroplay.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zoroplay.app.ui.MainViewModel
+import com.zoroplay.app.ui.components.AddToPlaylistDialog
+import com.zoroplay.app.ui.components.ExpandedPlayerOverlay
+import com.zoroplay.app.ui.components.FloatingMiniPlayer
+import com.zoroplay.app.ui.components.GoogleLoginDialog
+import com.zoroplay.app.ui.components.LiquidAmbientBackdrop
+import com.zoroplay.app.ui.components.LiquidGlassSurface
+import com.zoroplay.app.ui.screens.HomeScreen
+import com.zoroplay.app.ui.screens.LibraryScreen
+import com.zoroplay.app.ui.screens.ListenTogetherScreen
+import com.zoroplay.app.ui.screens.PlaylistDetailScreen
+import com.zoroplay.app.ui.screens.SearchScreen
+import com.zoroplay.app.ui.screens.SettingsScreen
+import com.zoroplay.app.ui.theme.LocalZoroTheme
+import com.zoroplay.app.ui.theme.ZoroPlayTheme
+import com.zoroplay.innertube.models.Track
+
+private enum class AppTab(val icon: ImageVector, val label: String) {
+    HOME(Icons.Rounded.Home, "Home"),
+    SEARCH(Icons.Rounded.Search, "Search"),
+    LIBRARY(Icons.Rounded.LibraryMusic, "Library")
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val app = application as ZoroPlayApp
+            val appearance by app.appearancePrefs.state.collectAsState()
+            ZoroPlayTheme(
+                preset = appearance.preset,
+                liquidGlassEnabled = appearance.liquidGlassEnabled
+            ) {
+                ZoroPlayRoot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
+    val state by vm.uiState.collectAsState()
+    val likedTracks by vm.likedTracks.collectAsState()
+    val downloadedTracks by vm.downloadedTracks.collectAsState()
+    val recentlyPlayed by vm.recentlyPlayed.collectAsState()
+    val playlists by vm.playlists.collectAsState()
+    val roomState by vm.roomState.collectAsState()
+    val authSession by vm.authSession.collectAsState()
+    val appearance by vm.appearanceState.collectAsState()
+    val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
+    val activeTheme = LocalZoroTheme.current
+
+    val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
+    var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var isPlayerExpanded by remember { mutableStateOf(false) }
+    var showLoginDialog by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
+    var showListenScreen by remember { mutableStateOf(false) }
+    var trackToAddToPlaylist by remember { mutableStateOf<Track?>(null) }
+
+    // Proper Android Back button / gesture navigation
+    BackHandler(
+        enabled = isPlayerExpanded || showSettingsScreen || showListenScreen || state.openPlaylist != null || currentTab != AppTab.HOME
+    ) {
+        when {
+            isPlayerExpanded -> isPlayerExpanded = false
+            showSettingsScreen -> showSettingsScreen = false
+            showListenScreen -> showListenScreen = false
+            state.openPlaylist != null -> vm.closePlaylistDetail()
+            currentTab != AppTab.HOME -> currentTab = AppTab.HOME
+        }
+    }
+
+    LiquidAmbientBackdrop(
+        primaryColor = if (state.currentTrack != null) state.ambientPrimary else activeTheme.ambientPrimary,
+        secondaryColor = if (state.currentTrack != null) state.ambientSecondary else activeTheme.ambientSecondary
+    ) {
+        val openPlaylist = state.openPlaylist
+        when {
+            showSettingsScreen -> SettingsScreen(
+                appearance = appearance,
+                isSignedIn = authSession.isSignedIn,
+                cacheSizeBytes = cacheSizeBytes,
+                onBack = { showSettingsScreen = false },
+                onToggleLiquidGlass = vm::setLiquidGlassEnabled,
+                onToggleDynamicColors = vm::setDynamicAlbumColors,
+                onSelectTheme = vm::setThemePreset,
+                onSelectAudioQuality = vm::setAudioQuality,
+                onToggleAutoPlayRadio = vm::setAutoPlayRadio,
+                onToggleSkipSilence = vm::setSkipSilence,
+                onClearCache = vm::clearAudioCache,
+                onTogglePythonResolver = vm::setUsePythonResolver,
+                onResolverUrlChange = vm::setResolverUrl,
+                onAccountClick = { showLoginDialog = true }
+            )
+
+            showListenScreen -> ListenTogetherScreen(
+                roomState = roomState,
+                onBack = { showListenScreen = false },
+                onCreateRoom = vm::createRoom,
+                onJoin = vm::joinRoom,
+                onLeave = vm::leaveRoom
+            )
+
+            openPlaylist != null -> PlaylistDetailScreen(
+                detail = openPlaylist,
+                likedIds = likedIds,
+                currentTrackId = state.currentTrack?.id,
+                onBack = vm::closePlaylistDetail,
+                onPlayAll = {
+                    openPlaylist.tracks.firstOrNull()?.let { vm.playTrack(it, openPlaylist.tracks) }
+                },
+                onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                onLike = vm::toggleLike,
+                onDownload = vm::downloadTrack,
+                onAddToPlaylist = { trackToAddToPlaylist = it },
+                onRemoveFromLocal = { trackId ->
+                    openPlaylist.localId?.let { vm.removeTrackFromPlaylist(it, trackId) }
+                }
+            )
+
+            else -> when (currentTab) {
+                AppTab.HOME -> HomeScreen(
+                    state = state,
+                    likedIds = likedIds,
+                    recentTracks = recentlyPlayed,
+                    isSignedIn = authSession.isSignedIn,
+                    onAccountClick = { showLoginDialog = true },
+                    onListenClick = { showListenScreen = true },
+                    onAppearanceClick = {
+                        vm.refreshCacheSize()
+                        showSettingsScreen = true
+                    },
+                    onRefresh = vm::loadHome,
+                    onVibeSearch = { query ->
+                        vm.onSearchQueryChange(query)
+                        vm.submitSearch()
+                        currentTab = AppTab.SEARCH
+                    },
+                    onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                    onLike = vm::toggleLike,
+                    onDownload = vm::downloadTrack,
+                    onAddToPlaylist = { trackToAddToPlaylist = it }
+                )
+
+                AppTab.SEARCH -> SearchScreen(
+                    state = state,
+                    likedIds = likedIds,
+                    onQueryChange = vm::onSearchQueryChange,
+                    onFilterChange = vm::onSearchFilterChange,
+                    onSearch = vm::submitSearch,
+                    onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                    onOpenAlbum = vm::openRemotePlaylist,
+                    onLike = vm::toggleLike,
+                    onDownload = vm::downloadTrack,
+                    onAddToPlaylist = { trackToAddToPlaylist = it }
+                )
+
+                AppTab.LIBRARY -> LibraryScreen(
+                    likedTracks = likedTracks,
+                    downloadedTracks = downloadedTracks,
+                    playlists = playlists,
+                    remotePlaylists = state.remotePlaylists,
+                    isSignedIn = authSession.isSignedIn,
+                    isSyncing = state.isSyncingLibrary,
+                    currentTrackId = state.currentTrack?.id,
+                    onSyncYouTube = vm::syncYouTubeLibrary,
+                    onCreatePlaylist = vm::createPlaylist,
+                    onOpenLocalPlaylist = vm::openLocalPlaylist,
+                    onDeleteLocalPlaylist = vm::deleteLocalPlaylist,
+                    onOpenRemotePlaylist = vm::openRemotePlaylist,
+                    onDeleteDownload = vm::deleteOfflineDownload,
+                    onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                    onLike = vm::toggleLike,
+                    onDownload = vm::downloadTrack,
+                    onAddToPlaylist = { trackToAddToPlaylist = it }
+                )
+            }
+        }
+
+        // Bottom floating stack: Liquid Glass Mini-Player + clean 3-tab Pill Bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedVisibility(
+                visible = state.currentTrack != null && !isPlayerExpanded,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
+                FloatingMiniPlayer(
+                    state = state,
+                    onExpand = { isPlayerExpanded = true },
+                    onTogglePlay = vm::togglePlayPause,
+                    onNext = vm::skipNext
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                shape = RoundedCornerShape(32.dp),
+                elevated = true
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = currentTab == tab && !showSettingsScreen && !showListenScreen
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    if (selected) activeTheme.accent.copy(alpha = 0.22f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    vm.closePlaylistDetail()
+                                    showSettingsScreen = false
+                                    showListenScreen = false
+                                    currentTab = tab
+                                }
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) activeTheme.accent else activeTheme.textSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) activeTheme.accent else activeTheme.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expanded Now Playing + Synced Lyrics + Queue sheet
+        AnimatedVisibility(
+            visible = isPlayerExpanded && state.currentTrack != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                ExpandedPlayerOverlay(
+                    state = state,
+                    isLiked = state.currentTrack?.id?.let { likedIds.contains(it) } == true,
+                    onCollapse = { isPlayerExpanded = false },
+                    onTogglePlay = vm::togglePlayPause,
+                    onSeek = vm::seekTo,
+                    onPrev = vm::skipPrevious,
+                    onNext = vm::skipNext,
+                    onToggleShuffle = vm::toggleShuffle,
+                    onCycleRepeat = vm::cycleRepeatMode,
+                    onLike = vm::toggleLike,
+                    onDownload = vm::downloadTrack,
+                    onSelectQueueTrack = { vm.playTrack(it) }
+                )
+            }
+        }
+
+        if (showLoginDialog) {
+            GoogleLoginDialog(
+                isSignedIn = authSession.isSignedIn,
+                onSignedIn = { cookie, visitor ->
+                    vm.onGoogleSignedIn(cookie, visitor)
+                    showLoginDialog = false
+                },
+                onSignOut = vm::signOutGoogle,
+                onDismiss = { showLoginDialog = false }
+            )
+        }
+        trackToAddToPlaylist?.let { track ->
+            AddToPlaylistDialog(
+                track = track,
+                playlists = playlists,
+                onSelectPlaylist = { playlistId -> vm.addTrackToPlaylist(playlistId, track) },
+                onDismiss = { trackToAddToPlaylist = null }
+            )
+        }
+    }
+}

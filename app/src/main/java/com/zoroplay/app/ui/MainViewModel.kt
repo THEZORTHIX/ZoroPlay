@@ -1,0 +1,864 @@
+package com.zoroplay.app.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.palette.graphics.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.zoroplay.app.ZoroPlayApp
+import com.zoroplay.app.data.auth.AuthSession
+import com.zoroplay.app.data.db.PlaylistEntity
+import com.zoroplay.app.data.db.PlaylistTrackCrossRef
+import com.zoroplay.app.data.db.TrackEntity
+import com.zoroplay.app.data.listen.RoomConnectionState
+import com.zoroplay.app.data.lyrics.LyricsPayload
+import com.zoroplay.app.player.ActivePlayerHolder
+import com.zoroplay.app.player.AudioCacheHolder
+import com.zoroplay.app.player.PlaybackService
+import com.zoroplay.app.player.toMediaItem
+import com.zoroplay.app.ui.theme.AppearanceState
+import com.zoroplay.app.ui.theme.AudioQuality
+import com.zoroplay.app.ui.theme.ZoroAccent
+import com.zoroplay.app.ui.theme.ZoroAccentSecondary
+import com.zoroplay.innertube.SearchFilter
+import com.zoroplay.innertube.models.AlbumSummary
+import com.zoroplay.innertube.models.Track
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+data class PlaylistDetailState(
+    val title: String,
+    val localId: Long? = null,
+    val remoteBrowseId: String? = null,
+    val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false
+)
+
+data class MainUiState(
+    val homeTracks: List<Track> = emptyList(),
+    val isLoadingHome: Boolean = false,
+    val searchQuery: String = "",
+    val searchFilter: SearchFilter = SearchFilter.ALL,
+    val searchTracks: List<Track> = emptyList(),
+    val searchAlbums: List<AlbumSummary> = emptyList(),
+    val isSearching: Boolean = false,
+    val remotePlaylists: List<AlbumSummary> = emptyList(),
+    val isSyncingLibrary: Boolean = false,
+    val openPlaylist: PlaylistDetailState? = null,
+    val currentTrack: Track? = null,
+    val queue: List<Track> = emptyList(),
+    val isPlaying: Boolean = false,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isBuffering: Boolean = false,
+    val lyrics: LyricsPayload = LyricsPayload(),
+    val isLoadingLyrics: Boolean = false,
+    val statusBanner: String? = null,
+    val ambientPrimary: Color = ZoroAccentSecondary,
+    val ambientSecondary: Color = ZoroAccent
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as ZoroPlayApp
+    private val dao = app.database.musicDao()
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    val likedTracks: StateFlow<List<TrackEntity>> = dao.observeLikedTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val downloadedTracks: StateFlow<List<TrackEntity>> = dao.observeDownloadedTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recentlyPlayed: StateFlow<List<TrackEntity>> = dao.observeRecentlyPlayed()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val playlists: StateFlow<List<PlaylistEntity>> = dao.observePlaylists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val roomState: StateFlow<RoomConnectionState> = app.listenClient.state
+
+    val authSession: StateFlow<AuthSession> = app.authManager.session
+
+    val appearanceState: StateFlow<AppearanceState> = app.appearancePrefs.state
+
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
+
+    private var mediaController: MediaController? = null
+    private var retriedTrackId: String? = null
+
+    init {
+        connectMediaController()
+        loadHome()
+        startProgressTicker()
+        observeListenTogether()
+    }
+
+    private fun connectMediaController() {
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { controller ->
+                    mediaController = controller
+                    ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = app.appearancePrefs.state.value.skipSilence
+                    restoreStateFromController(controller)
+                    controller.addListener(object : Player.Listener {
+                        override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            _uiState.update { it.copy(isPlaying = isPlaying) }
+                        }
+
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            _uiState.update {
+                                it.copy(
+                                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                                    durationMs = controller.duration.coerceAtLeast(0L)
+                                )
+                            }
+                            if (playbackState == Player.STATE_ENDED) {
+                                onTrackEnded()
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            val current = _uiState.value.currentTrack
+                            val isBadHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                            if (current != null && isBadHttp && retriedTrackId != current.id) {
+                                retriedTrackId = current.id
+                                val resumePos = _uiState.value.positionMs.coerceAtLeast(0L)
+                                retryWithFreshStream(current, resumePos)
+                            } else {
+                                _uiState.update {
+                                    it.copy(
+                                        isBuffering = false,
+                                        isPlaying = false,
+                                        statusBanner = "Player error: ${error.errorCodeName} (${error.message ?: "unknown"})"
+                                    )
+                                }
+                            }
+                        }
+                    })
+                }
+            },
+            ContextCompat.getMainExecutor(app)
+        )
+    }
+
+    private fun restoreStateFromController(controller: MediaController) {
+        val current = controller.currentMediaItem ?: return
+        val meta = current.mediaMetadata
+        val restoredTrack = Track(
+            id = current.mediaId,
+            title = meta.title?.toString() ?: "Playing",
+            artist = meta.artist?.toString() ?: "Unknown Artist",
+            album = meta.albumTitle?.toString(),
+            thumbnailUrl = meta.artworkUri?.toString()
+        )
+        _uiState.update { state ->
+            state.copy(
+                currentTrack = restoredTrack,
+                queue = if (state.queue.isEmpty()) listOf(restoredTrack) else state.queue,
+                isPlaying = controller.isPlaying,
+                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                durationMs = controller.duration.coerceAtLeast(0L)
+            )
+        }
+        fetchLyricsFor(restoredTrack)
+        if (app.appearancePrefs.state.value.dynamicAlbumColors) {
+            extractAlbumColors(restoredTrack)
+        }
+    }
+
+    private fun startProgressTicker() {
+        viewModelScope.launch {
+            while (true) {
+                val controller = mediaController
+                if (controller != null && _uiState.value.currentTrack != null) {
+                    _uiState.update {
+                        it.copy(
+                            positionMs = controller.currentPosition.coerceAtLeast(0L),
+                            durationMs = controller.duration.coerceAtLeast(0L)
+                        )
+                    }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun observeListenTogether() {
+        viewModelScope.launch {
+            app.listenClient.events.collect { event ->
+                when (event.type) {
+                    "play" -> {
+                        val id = event.trackId ?: return@collect
+                        if (_uiState.value.currentTrack?.id != id) {
+                            playTrack(
+                                Track(
+                                    id = id,
+                                    title = event.trackTitle ?: "Shared Track",
+                                    artist = event.trackArtist ?: "Listen Together"
+                                ),
+                                broadcast = false
+                            )
+                        } else {
+                            mediaController?.seekTo(event.positionMs)
+                            mediaController?.play()
+                        }
+                    }
+                    "pause" -> mediaController?.pause()
+                    "seek" -> mediaController?.seekTo(event.positionMs)
+                }
+            }
+        }
+    }
+
+    fun loadHome() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHome = true) }
+            val tracks = app.innerTube.getTrendingTracks()
+            _uiState.update { it.copy(homeTracks = tracks, isLoadingHome = false) }
+        }
+    }
+
+    private var searchJob: kotlinx.coroutines.Job? = null
+    private var bannerJob: kotlinx.coroutines.Job? = null
+
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    private fun showBanner(message: String) {
+        bannerJob?.cancel()
+        _uiState.update { it.copy(statusBanner = message) }
+        bannerJob = viewModelScope.launch {
+            delay(3_500L)
+            _uiState.update { if (it.statusBanner == message) it.copy(statusBanner = null) else it }
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(searchTracks = emptyList(), searchAlbums = emptyList(), isSearching = false) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(350L)
+            submitSearch()
+        }
+    }
+
+    fun onSearchFilterChange(filter: SearchFilter) {
+        _uiState.update { it.copy(searchFilter = filter) }
+        if (_uiState.value.searchQuery.isNotBlank()) {
+            submitSearch()
+        }
+    }
+
+    fun submitSearch() {
+        val query = _uiState.value.searchQuery.trim()
+        if (query.isEmpty()) return
+        val filter = _uiState.value.searchFilter
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearching = true) }
+            val result = withContext(Dispatchers.IO) {
+                app.innerTube.search(query, filter)
+            }
+            if (_uiState.value.searchQuery.trim() == query) {
+                _uiState.update {
+                    it.copy(
+                        searchTracks = result.tracks,
+                        searchAlbums = result.albums,
+                        isSearching = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun playTrackWithRadio(track: Track) {
+        playTrack(track, newQueue = listOf(track))
+        viewModelScope.launch {
+            val related = withContext(Dispatchers.IO) {
+                app.innerTube.getRelatedTracks(track.id)
+            }
+            if (related.isNotEmpty() && _uiState.value.currentTrack?.id == track.id) {
+                val radioQueue = (listOf(track) + related)
+                    .distinctBy { it.id }
+                    .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+                _uiState.update { it.copy(queue = radioQueue) }
+            }
+        }
+    }
+
+    private fun retryWithFreshStream(track: Track, resumePositionMs: Long) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBuffering = true) }
+            val appearance = app.appearancePrefs.state.value
+            val (stream, err) = withContext(Dispatchers.IO) {
+                if (appearance.usePythonResolver) {
+                    app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                } else {
+                    app.innerTube.getAudioStreamWithError(track.id, appearance.audioQuality.maxBitrateBps)
+                }
+            }
+            if (stream == null) {
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        isPlaying = false,
+                        statusBanner = "Stream error: ${err ?: "unavailable"}"
+                    )
+                }
+                return@launch
+            }
+            mediaController?.apply {
+                setMediaItem(track.toMediaItem(stream.url, stream.mimeType))
+                prepare()
+                if (resumePositionMs > 0L) seekTo(resumePositionMs)
+                play()
+            }
+        }
+    }
+
+    fun playTrack(track: Track, newQueue: List<Track>? = null, broadcast: Boolean = true) {
+        if (retriedTrackId != track.id) retriedTrackId = null
+        viewModelScope.launch {
+            _uiState.update { state ->
+                val updatedQueue = newQueue ?: if (state.queue.any { it.id == track.id }) {
+                    state.queue
+                } else {
+                    state.queue + track
+                }
+                state.copy(
+                    currentTrack = track,
+                    queue = updatedQueue,
+                    isBuffering = true,
+                    statusBanner = null,
+                    ambientPrimary = pickAccent(track.id),
+                    ambientSecondary = pickSecondaryAccent(track.id)
+                )
+            }
+
+            // Persist to recently played
+            val existing = dao.getTrack(track.id)
+            dao.upsertTrack(
+                (existing ?: TrackEntity.fromTrack(track)).copy(lastPlayedAt = System.currentTimeMillis())
+            )
+
+            // Prefer offline file if downloaded, otherwise resolve via selected stream engine on IO thread
+            val localFile = existing?.localPath?.takeIf { existing.isDownloaded }
+            val appearance = app.appearancePrefs.state.value
+            val resolvedStream = if (localFile == null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (appearance.usePythonResolver) {
+                        app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                    } else {
+                        app.innerTube.getAudioStreamWithError(track.id, appearance.audioQuality.maxBitrateBps)
+                    }
+                }
+            } else null
+
+            val streamUri = localFile ?: resolvedStream?.first?.url
+            val streamMime = resolvedStream?.first?.mimeType
+
+            if (streamUri == null) {
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        statusBanner = "Stream error: ${resolvedStream?.second ?: "unavailable"}"
+                    )
+                }
+                return@launch
+            }
+
+            val controller = mediaController
+            if (controller == null) {
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        statusBanner = "Audio service is still starting — tap the song again."
+                    )
+                }
+                return@launch
+            }
+
+            controller.apply {
+                setMediaItem(track.toMediaItem(streamUri, streamMime))
+                prepare()
+                play()
+            }
+
+            if (broadcast) {
+                app.listenClient.sendPlaybackAction(
+                    type = "play",
+                    trackId = track.id,
+                    trackTitle = track.title,
+                    trackArtist = track.artist,
+                    positionMs = 0L,
+                    isPlaying = true
+                )
+            }
+
+            fetchLyricsFor(track)
+            if (app.appearancePrefs.state.value.dynamicAlbumColors) {
+                extractAlbumColors(track)
+            }
+            refreshCacheSize()
+        }
+    }
+
+    private fun extractAlbumColors(track: Track) {
+        val url = track.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            val colors = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL(url).openConnection().apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                    }
+                    val bitmap = conn.getInputStream().use { BitmapFactory.decodeStream(it) }
+                        ?: return@runCatching null
+                    val palette = Palette.from(bitmap).maximumColorCount(16).generate()
+                    val primaryInt = palette.getVibrantColor(
+                        palette.getLightVibrantColor(
+                            palette.getDominantColor(0xFF8C7BFF.toInt())
+                        )
+                    )
+                    val secondaryInt = palette.getDarkVibrantColor(
+                        palette.getMutedColor(
+                            palette.getDominantColor(0xFF5CE1E6.toInt())
+                        )
+                    )
+                    bitmap.recycle()
+                    Color(primaryInt) to Color(secondaryInt)
+                }.getOrNull()
+            }
+            if (colors != null && _uiState.value.currentTrack?.id == track.id) {
+                _uiState.update {
+                    it.copy(ambientPrimary = colors.first, ambientSecondary = colors.second)
+                }
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val controller = mediaController ?: return
+        val current = _uiState.value.currentTrack
+        if (controller.isPlaying) {
+            controller.pause()
+            app.listenClient.sendPlaybackAction(
+                type = "pause",
+                trackId = current?.id,
+                positionMs = controller.currentPosition,
+                isPlaying = false
+            )
+        } else {
+            controller.play()
+            app.listenClient.sendPlaybackAction(
+                type = "play",
+                trackId = current?.id,
+                trackTitle = current?.title,
+                trackArtist = current?.artist,
+                positionMs = controller.currentPosition,
+                isPlaying = true
+            )
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        mediaController?.seekTo(positionMs)
+        _uiState.update { it.copy(positionMs = positionMs) }
+        app.listenClient.sendPlaybackAction(
+            type = "seek",
+            trackId = _uiState.value.currentTrack?.id,
+            positionMs = positionMs,
+            isPlaying = _uiState.value.isPlaying
+        )
+    }
+
+    fun toggleShuffle() {
+        _uiState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        _uiState.update {
+            val next = when (it.repeatMode) {
+                RepeatMode.OFF -> RepeatMode.ALL
+                RepeatMode.ALL -> RepeatMode.ONE
+                RepeatMode.ONE -> RepeatMode.OFF
+            }
+            it.copy(repeatMode = next)
+        }
+    }
+
+    private fun onTrackEnded() {
+        val state = _uiState.value
+        val current = state.currentTrack ?: return
+        when {
+            state.repeatMode == RepeatMode.ONE -> {
+                mediaController?.seekTo(0L)
+                mediaController?.play()
+            }
+            state.shuffleEnabled && state.queue.size > 1 -> {
+                val others = state.queue.filter { it.id != current.id }
+                others.randomOrNull()?.let { playTrack(it) }
+            }
+            else -> {
+                val idx = state.queue.indexOfFirst { it.id == current.id }
+                when {
+                    idx >= 0 && idx + 1 < state.queue.size -> playTrack(state.queue[idx + 1])
+                    state.repeatMode == RepeatMode.ALL && state.queue.isNotEmpty() -> playTrack(state.queue.first())
+                    else -> autoPlayRelated(current)
+                }
+            }
+        }
+    }
+
+    private fun autoPlayRelated(current: Track) {
+        if (!app.appearancePrefs.state.value.autoPlayRadio) {
+            _uiState.update { it.copy(isPlaying = false) }
+            return
+        }
+        viewModelScope.launch {
+            val related = withContext(Dispatchers.IO) {
+                app.innerTube.getRelatedTracks(current.id)
+            }
+            val existingIds = _uiState.value.queue.map { it.id }.toSet()
+            val existingKeys = _uiState.value.queue
+                .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+                .toSet()
+            val fresh = related
+                .distinctBy { it.id }
+                .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+                .filterNot {
+                    existingIds.contains(it.id) ||
+                        existingKeys.contains("${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}")
+                }
+            if (fresh.isNotEmpty()) {
+                val updatedQueue = _uiState.value.queue + fresh
+                _uiState.update { it.copy(queue = updatedQueue) }
+                playTrack(fresh.first(), newQueue = updatedQueue)
+            } else {
+                _uiState.update { it.copy(isPlaying = false) }
+            }
+        }
+    }
+
+    fun skipNext() {
+        val state = _uiState.value
+        if (state.queue.isEmpty()) return
+        if (state.shuffleEnabled && state.queue.size > 1) {
+            val others = state.queue.filter { it.id != state.currentTrack?.id }
+            others.randomOrNull()?.let { playTrack(it) }
+            return
+        }
+        val idx = state.queue.indexOfFirst { it.id == state.currentTrack?.id }
+        when {
+            idx >= 0 && idx + 1 < state.queue.size -> playTrack(state.queue[idx + 1])
+            state.repeatMode == RepeatMode.ALL -> playTrack(state.queue.first())
+        }
+    }
+
+    fun skipPrevious() {
+        val controller = mediaController
+        if (controller != null && controller.currentPosition > 3_000L) {
+            seekTo(0L)
+            return
+        }
+        val state = _uiState.value
+        val idx = state.queue.indexOfFirst { it.id == state.currentTrack?.id }
+        if (idx > 0) {
+            playTrack(state.queue[idx - 1])
+        }
+    }
+
+    fun toggleLike(track: Track) {
+        viewModelScope.launch {
+            val existing = dao.getTrack(track.id)
+            if (existing == null) {
+                dao.upsertTrack(TrackEntity.fromTrack(track, isLiked = true))
+            } else {
+                dao.setLiked(track.id, !existing.isLiked)
+            }
+        }
+    }
+
+    fun downloadTrack(track: Track) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Downloading ${track.title}...") }
+            val result = app.downloads.downloadTrack(track)
+            showBanner(
+                if (result.isSuccess) "Saved offline: ${track.title}"
+                else "Download failed: ${result.exceptionOrNull()?.message}"
+            )
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            dao.insertPlaylist(PlaylistEntity(name = trimmed))
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, track: Track) {
+        viewModelScope.launch {
+            val existing = dao.getTrack(track.id)
+            if (existing == null) dao.upsertTrack(TrackEntity.fromTrack(track))
+            dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = track.id))
+            showBanner("Added to playlist")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            dao.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun deleteLocalPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            dao.clearPlaylistTracks(playlistId)
+            dao.deletePlaylist(playlistId)
+            if (_uiState.value.openPlaylist?.localId == playlistId) {
+                _uiState.update { it.copy(openPlaylist = null) }
+            }
+            _uiState.update { it.copy(statusBanner = "Playlist deleted") }
+        }
+    }
+
+    fun deleteOfflineDownload(trackId: String) {
+        viewModelScope.launch {
+            app.downloads.deleteDownload(trackId)
+            _uiState.update { it.copy(statusBanner = "Removed offline download") }
+        }
+    }
+
+    private var playlistObserveJob: kotlinx.coroutines.Job? = null
+
+    fun openLocalPlaylist(playlist: PlaylistEntity) {
+        playlistObserveJob?.cancel()
+        _uiState.update {
+            it.copy(openPlaylist = PlaylistDetailState(title = playlist.name, localId = playlist.id, isLoading = true))
+        }
+        playlistObserveJob = viewModelScope.launch {
+            dao.observePlaylistTracks(playlist.id).collect { entities ->
+                _uiState.update { state ->
+                    val current = state.openPlaylist ?: return@update state
+                    if (current.localId != playlist.id) state
+                    else state.copy(openPlaylist = current.copy(tracks = entities.map { it.toTrack() }, isLoading = false))
+                }
+            }
+        }
+    }
+
+    fun openRemotePlaylist(albumOrPlaylist: AlbumSummary) {
+        playlistObserveJob?.cancel()
+        _uiState.update {
+            it.copy(
+                openPlaylist = PlaylistDetailState(
+                    title = albumOrPlaylist.title,
+                    remoteBrowseId = albumOrPlaylist.browseId,
+                    isLoading = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) {
+                app.innerTube.getPlaylistTracks(albumOrPlaylist.browseId)
+            }
+            _uiState.update { state ->
+                val current = state.openPlaylist ?: return@update state
+                if (current.remoteBrowseId != albumOrPlaylist.browseId) state
+                else state.copy(openPlaylist = current.copy(tracks = tracks, isLoading = false))
+            }
+        }
+    }
+
+    fun closePlaylistDetail() {
+        playlistObserveJob?.cancel()
+        _uiState.update { it.copy(openPlaylist = null) }
+    }
+
+    fun syncYouTubeLibrary() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingLibrary = true, statusBanner = "Syncing YouTube Music library...") }
+            val (liked, ytPlaylists) = withContext(Dispatchers.IO) {
+                val l = app.innerTube.getLikedSongs()
+                val p = app.innerTube.getLibraryPlaylists()
+                l to p
+            }
+            liked.forEach { track ->
+                val existing = dao.getTrack(track.id)
+                dao.upsertTrack(
+                    (existing ?: TrackEntity.fromTrack(track)).copy(isLiked = true)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    remotePlaylists = ytPlaylists,
+                    isSyncingLibrary = false,
+                    statusBanner = "Synced ${liked.size} liked song(s) & ${ytPlaylists.size} playlist(s)"
+                )
+            }
+        }
+    }
+
+    fun onGoogleSignedIn(cookie: String, visitorData: String?) {
+        app.authManager.updateCookies(cookie)
+        app.innerTube.cookie = cookie
+        if (!visitorData.isNullOrBlank()) {
+            app.authManager.updateVisitorData(visitorData)
+            app.innerTube.visitorData = visitorData
+        }
+        _uiState.update { it.copy(statusBanner = "Signed in to YouTube Music! Tap a song to play.") }
+        loadHome()
+    }
+
+    fun setThemePreset(themeId: String) {
+        app.appearancePrefs.setTheme(themeId)
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        app.appearancePrefs.setLiquidGlassEnabled(enabled)
+    }
+
+    fun setUsePythonResolver(enabled: Boolean) {
+        app.appearancePrefs.setUsePythonResolver(enabled)
+    }
+
+    fun setResolverUrl(url: String) {
+        app.appearancePrefs.setResolverUrl(url)
+    }
+
+    fun setDynamicAlbumColors(enabled: Boolean) {
+        app.appearancePrefs.setDynamicAlbumColors(enabled)
+        if (!enabled) {
+            val preset = app.appearancePrefs.state.value.preset
+            _uiState.update {
+                it.copy(ambientPrimary = preset.ambientPrimary, ambientSecondary = preset.ambientSecondary)
+            }
+        }
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        app.appearancePrefs.setAudioQuality(quality)
+    }
+
+    fun setAutoPlayRadio(enabled: Boolean) {
+        app.appearancePrefs.setAutoPlayRadio(enabled)
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        app.appearancePrefs.setSkipSilence(enabled)
+        ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = enabled
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                AudioCacheHolder.getCacheSizeBytes(app)
+            }
+            _cacheSizeBytes.value = bytes
+        }
+    }
+
+    fun clearAudioCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                AudioCacheHolder.clearCache(app)
+            }
+            _cacheSizeBytes.value = 0L
+            showBanner("Audio cache cleared")
+        }
+    }
+
+    fun signOutGoogle() {
+        app.authManager.signOut()
+        app.innerTube.cookie = null
+        app.innerTube.poToken = null
+        _uiState.update { it.copy(statusBanner = "Signed out of Google.") }
+    }
+
+    fun createRoom(serverWsUrl: String, userName: String): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val code = (1..6).map { chars.random() }.joinToString("")
+        app.listenClient.connect(serverWsUrl, code, userName, isHost = true)
+        showBanner("Created room $code as Host!")
+        return code
+    }
+
+    fun joinRoom(serverWsUrl: String, roomCode: String, userName: String) {
+        app.listenClient.connect(serverWsUrl, roomCode, userName, isHost = false)
+    }
+
+    fun leaveRoom() {
+        app.listenClient.disconnect()
+    }
+
+    private fun fetchLyricsFor(track: Track) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingLyrics = true, lyrics = LyricsPayload()) }
+            val payload = app.lrcLib.fetchLyrics(track.title, track.artist, track.durationSec)
+            _uiState.update { it.copy(lyrics = payload, isLoadingLyrics = false) }
+        }
+    }
+
+    private fun pickAccent(seed: String): Color {
+        val palette = listOf(
+            Color(0xFF7B61FF),
+            Color(0xFF00C2FF),
+            Color(0xFFFF4D8D),
+            Color(0xFF1ED760),
+            Color(0xFFFF9F43)
+        )
+        return palette[kotlin.math.abs(seed.hashCode()) % palette.size]
+    }
+
+    private fun pickSecondaryAccent(seed: String): Color {
+        val palette = listOf(
+            Color(0xFF5CE1E6),
+            Color(0xFF8C7BFF),
+            Color(0xFFFF6B9D),
+            Color(0xFF38BDF8),
+            Color(0xFFF472B6)
+        )
+        return palette[kotlin.math.abs((seed.hashCode() * 31)) % palette.size]
+    }
+
+    override fun onCleared() {
+        mediaController?.release()
+        mediaController = null
+        app.listenClient.disconnect()
+        super.onCleared()
+    }
+}

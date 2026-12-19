@@ -1,0 +1,544 @@
+package com.zoroplay.innertube
+
+import com.zoroplay.innertube.models.AlbumSummary
+import com.zoroplay.innertube.models.AudioStream
+import com.zoroplay.innertube.models.SearchResult
+import com.zoroplay.innertube.models.Track
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+enum class SearchFilter(val label: String, val params: String?) {
+    ALL("All", null),
+    SONGS("Songs", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
+    ALBUMS("Albums", "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"),
+    ARTISTS("Artists", "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D")
+}
+
+/**
+ * InnerTube API client for ZoroPlay.
+ * Supports optional signed-in cookies (SAPISIDHASH), fresh visitorData, and poToken.
+ */
+class InnerTube(
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    },
+    private val client: HttpClient = HttpClient(OkHttp) {
+        install(ContentNegotiation) {
+            json(json)
+        }
+    }
+) {
+    @Volatile var cookie: String? = null
+    @Volatile var visitorData: String? = null
+    @Volatile var poToken: String? = null
+    var authorizationProvider: ((origin: String) -> String?)? = null
+    var onVisitorDataUpdated: ((String) -> Unit)? = null
+    private val decipherer = YouTubePlayerDecipherer(client)
+
+    /**
+     * Resolves a stream URL from an optional self-hosted ZoroPlay Python server (/stream/{videoId}).
+     */
+    suspend fun getStreamFromPythonResolver(baseUrl: String, videoId: String): Pair<AudioStream?, String?> {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return null to "Resolver URL is empty"
+        return runCatching {
+            val text = client.get("$cleanBase/stream/$videoId").bodyAsText()
+            val obj = json.parseToJsonElement(text).jsonObject
+            val err = obj["error"]?.jsonPrimitive?.content
+            if (!err.isNullOrBlank()) return null to "Resolver: $err"
+            val url = obj["url"]?.jsonPrimitive?.content ?: return null to "Resolver: missing url"
+            AudioStream(
+                url = url,
+                mimeType = obj["mimeType"]?.jsonPrimitive?.content ?: "audio/mp4",
+                bitrate = obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 128_000,
+                approxDurationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                userAgent = obj["userAgent"]?.jsonPrimitive?.content
+            ) to null
+        }.getOrElse { e ->
+            null to "Resolver error: ${e.message ?: e::class.simpleName}"
+        }
+    }
+
+    private fun contextBody(
+        profile: InnerTubeClientProfile,
+        hl: String = "en",
+        gl: String = "US",
+        extra: (kotlinx.serialization.json.JsonObjectBuilder.() -> Unit)? = null
+    ): JsonObject = buildJsonObject {
+        putJsonObject("context") {
+            putJsonObject("client") {
+                put("clientName", profile.clientName)
+                put("clientVersion", profile.clientVersion)
+                put("hl", hl)
+                put("gl", gl)
+                visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+                profile.deviceMake?.let { put("deviceMake", it) }
+                profile.deviceModel?.let { put("deviceModel", it) }
+                profile.osName?.let { put("osName", it) }
+                profile.osVersion?.let { put("osVersion", it) }
+                profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+            }
+        }
+        extra?.invoke(this)
+    }
+
+    private suspend fun postRaw(
+        endpoint: String,
+        profile: InnerTubeClientProfile,
+        body: JsonObject
+    ): JsonObject {
+        val origin = if (profile.apiBase.contains("music.youtube.com")) {
+            "https://music.youtube.com"
+        } else {
+            "https://www.youtube.com"
+        }
+
+        val text = client.post("${profile.apiBase}/$endpoint?prettyPrint=false") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.UserAgent, profile.userAgent)
+            if (profile.isWebClient) {
+                header("Origin", origin)
+                header("Referer", "$origin/")
+            }
+            visitorData?.takeIf { it.isNotBlank() }?.let {
+                header("X-Goog-Visitor-Id", it)
+            }
+            if (profile.isWebClient || profile.requiresAuth) {
+                cookie?.takeIf { it.isNotBlank() }?.let { activeCookie ->
+                    header(HttpHeaders.Cookie, activeCookie)
+                    authorizationProvider?.invoke(origin)?.let { auth ->
+                        header(HttpHeaders.Authorization, auth)
+                        header("X-Origin", origin)
+                        header("X-Goog-AuthUser", "0")
+                    }
+                }
+            }
+            setBody(body)
+        }.bodyAsText()
+
+        val parsed = json.parseToJsonElement(text).jsonObject
+        parsed["responseContext"]
+            ?.jsonObject
+            ?.get("visitorData")
+            ?.jsonPrimitive
+            ?.content
+            ?.takeIf { it.isNotBlank() && it != visitorData }
+            ?.let { fresh ->
+                visitorData = fresh
+                onVisitorDataUpdated?.invoke(fresh)
+            }
+        return parsed
+    }
+
+    suspend fun search(query: String, filter: SearchFilter = SearchFilter.ALL): SearchResult {
+        val response = runCatching {
+            postRaw(
+                endpoint = "search",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("query", query)
+                    filter.params?.let { put("params", it) }
+                }
+            )
+        }.getOrNull() ?: return SearchResult()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+
+        return SearchResult(
+            tracks = tracks.distinctBy { it.id },
+            albums = albums.distinctBy { it.browseId }
+        )
+    }
+
+    /**
+     * Fetches related / radio tracks for seamless auto-play when the queue ends.
+     */
+    suspend fun getRelatedTracks(videoId: String): List<Track> {
+        val response = runCatching {
+            postRaw(
+                endpoint = "next",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("videoId", videoId)
+                    put("playlistId", "RDAMVM$videoId")
+                    put("isAudioOnly", true)
+                }
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+        extractPlaylistPanelTracks(response, tracks)
+        return tracks.distinctBy { it.id }.filter { it.id != videoId }.take(20)
+    }
+
+    /**
+     * Pulls the signed-in user's YouTube Music Liked Songs.
+     */
+    suspend fun getLikedSongs(): List<Track> {
+        val response = runCatching {
+            postRaw(
+                endpoint = "browse",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("browseId", "FEmusic_liked_videos")
+                }
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+        return tracks.distinctBy { it.id }
+    }
+
+    /**
+     * Pulls the signed-in user's YouTube Music Library playlists.
+     */
+    suspend fun getLibraryPlaylists(): List<AlbumSummary> {
+        val response = runCatching {
+            postRaw(
+                endpoint = "browse",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("browseId", "FEmusic_liked_playlists")
+                }
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+        return albums.distinctBy { it.browseId }
+    }
+
+    /**
+     * Pulls tracks inside a YouTube Music playlist or album browseId.
+     */
+    suspend fun getPlaylistTracks(browseId: String): List<Track> {
+        val response = runCatching {
+            postRaw(
+                endpoint = "browse",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("browseId", browseId)
+                }
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+        return tracks.distinctBy { it.id }
+    }
+
+    private fun extractPlaylistPanelTracks(node: JsonElement, tracks: MutableList<Track>) {
+        when (node) {
+            is JsonArray -> node.forEach { extractPlaylistPanelTracks(it, tracks) }
+            is JsonObject -> {
+                node["playlistPanelVideoRenderer"]?.jsonObject?.let { item ->
+                    val videoId = item["videoId"]?.jsonPrimitive?.content ?: return@let
+                    val title = item["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                        ?: return@let
+                    val artist = item["longBylineText"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                        ?: "Unknown Artist"
+                    val thumb = item["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                    tracks.add(Track(id = videoId, title = title, artist = artist, thumbnailUrl = thumb))
+                }
+                node.values.forEach { extractPlaylistPanelTracks(it, tracks) }
+            }
+            else -> Unit
+        }
+    }
+
+    suspend fun getTrendingTracks(): List<Track> {
+        val response = runCatching {
+            postRaw(
+                endpoint = "browse",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("browseId", "FEmusic_home")
+                }
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val tracks = mutableListOf<Track>()
+        val albums = mutableListOf<AlbumSummary>()
+        extractRenderers(response, tracks, albums)
+        return tracks.distinctBy { it.id }.take(24)
+    }
+
+    suspend fun getAudioStream(videoId: String): AudioStream? =
+        getAudioStreamWithError(videoId).first
+
+    suspend fun getAudioStreamWithError(
+        videoId: String,
+        maxBitrateBps: Int = Int.MAX_VALUE
+    ): Pair<AudioStream?, String?> {
+        // 1) Primary: NewPipeExtractor (anonymous first, retries with cookie if needed)
+        val (newPipeStream, newPipeErr) = NewPipeStreamResolver.resolveAudio(videoId, cookie, maxBitrateBps)
+        if (newPipeStream != null) {
+            return newPipeStream to null
+        }
+
+        // 2) Fallback: Do NOT silently return 1MB-capped streams without reporting NewPipe's error
+        val hasAuth = !cookie.isNullOrBlank() && authorizationProvider?.invoke("https://music.youtube.com") != null
+        val profiles = buildList {
+            if (hasAuth) {
+                add(InnerTubeClientProfile.WEB_REMIX)
+            }
+            add(InnerTubeClientProfile.ANDROID)
+            add(InnerTubeClientProfile.IOS)
+            add(InnerTubeClientProfile.ANDROID_VR)
+            if (!hasAuth) {
+                add(InnerTubeClientProfile.WEB_REMIX)
+            }
+        }
+
+        val activePoToken = poToken?.takeIf { it.isNotBlank() }
+        var lastError: String? = newPipeErr
+
+        for (profile in profiles) {
+            val response = runCatching {
+                postRaw(
+                    endpoint = "player",
+                    profile = profile,
+                    body = contextBody(profile) {
+                        put("videoId", videoId)
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
+                        if (activePoToken != null) {
+                            putJsonObject("serviceIntegrityDimensions") {
+                                put("poToken", activePoToken)
+                            }
+                        }
+                    }
+                )
+            }.onFailure { err ->
+                lastError = "${profile.clientName}: ${err.message ?: err::class.simpleName}"
+            }.getOrNull() ?: continue
+
+            val playability = response["playabilityStatus"]?.jsonObject
+            val status = playability?.get("status")?.jsonPrimitive?.content
+            val reason = playability?.get("reason")?.jsonPrimitive?.content
+            if (status != "OK") {
+                lastError = "${profile.clientName}: $status${reason?.let { " ($it)" }.orEmpty()}"
+                continue
+            }
+
+            val adaptive = response["streamingData"]
+                ?.jsonObject
+                ?.get("adaptiveFormats")
+                ?.jsonArray
+            if (adaptive == null) {
+                lastError = "${profile.clientName}: missing streamingData"
+                continue
+            }
+
+            val audioCandidates = adaptive
+                .mapNotNull { it as? JsonObject }
+                .filter { obj ->
+                    val mime = obj["mimeType"]?.jsonPrimitive?.content.orEmpty()
+                    val url = obj["url"]?.jsonPrimitive?.content
+                    val cipher = obj["signatureCipher"]?.jsonPrimitive?.content
+                        ?: obj["cipher"]?.jsonPrimitive?.content
+                    mime.startsWith("audio/") && (!url.isNullOrBlank() || !cipher.isNullOrBlank())
+                }
+
+            val bestAudio = audioCandidates
+                .sortedWith(
+                    compareByDescending<JsonObject> {
+                        val itag = it["itag"]?.jsonPrimitive?.intOrNull
+                        itag == 140 || itag == 251
+                    }.thenByDescending {
+                        it["mimeType"]?.jsonPrimitive?.content.orEmpty().startsWith("audio/mp4")
+                    }.thenByDescending {
+                        it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+                    }
+                )
+                .firstOrNull()
+
+            if (bestAudio != null) {
+                val directUrl = bestAudio["url"]?.jsonPrimitive?.content
+                val cipher = bestAudio["signatureCipher"]?.jsonPrimitive?.content
+                    ?: bestAudio["cipher"]?.jsonPrimitive?.content
+
+                val resolvedUrl = when {
+                    !directUrl.isNullOrBlank() -> decipherer.transformNParam(directUrl)
+                    !cipher.isNullOrBlank() -> decipherer.decipherSignatureCipher(cipher)
+                    else -> null
+                }
+
+                if (resolvedUrl.isNullOrBlank()) {
+                    lastError = "${profile.clientName}: failed to decipher audio URL"
+                    continue
+                }
+
+                val finalUrl = if (activePoToken != null && !resolvedUrl.contains("pot=")) {
+                    val sep = if (resolvedUrl.contains("?")) "&" else "?"
+                    "$resolvedUrl${sep}pot=$activePoToken"
+                } else {
+                    resolvedUrl
+                }
+                return AudioStream(
+                    url = finalUrl,
+                    mimeType = bestAudio["mimeType"]!!.jsonPrimitive.content,
+                    bitrate = bestAudio["bitrate"]?.jsonPrimitive?.intOrNull ?: 128_000,
+                    approxDurationMs = bestAudio["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    userAgent = profile.userAgent
+                ) to null
+            }
+            lastError = "${profile.clientName}: no direct audio URLs"
+        }
+        return null to (lastError ?: "Unknown playback error")
+    }
+
+    private fun extractRenderers(
+        node: JsonElement,
+        tracks: MutableList<Track>,
+        albums: MutableList<AlbumSummary>
+    ) {
+        when (node) {
+            is JsonArray -> node.forEach { extractRenderers(it, tracks, albums) }
+            is JsonObject -> {
+                node["musicResponsiveListItemRenderer"]?.jsonObject?.let { item ->
+                    parseResponsiveTrack(item)?.let(tracks::add)
+                }
+                node["musicTwoRowItemRenderer"]?.jsonObject?.let { item ->
+                    parseTwoRowItem(item)?.let { parsed ->
+                        when (parsed) {
+                            is Track -> tracks.add(parsed)
+                            is AlbumSummary -> albums.add(parsed)
+                        }
+                    }
+                }
+                node.values.forEach { extractRenderers(it, tracks, albums) }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun parseResponsiveTrack(item: JsonObject): Track? {
+        val videoId = item["playlistItemData"]?.jsonObject?.get("videoId")?.jsonPrimitive?.content
+            ?: item["overlay"]?.jsonObject
+                ?.get("musicItemThumbnailOverlayRenderer")?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("musicPlayButtonRenderer")?.jsonObject
+                ?.get("playNavigationEndpoint")?.jsonObject
+                ?.get("watchEndpoint")?.jsonObject
+                ?.get("videoId")?.jsonPrimitive?.content
+            ?: return null
+
+        val flexColumns = item["flexColumns"]?.jsonArray ?: return null
+        val title = readRuns(flexColumns.getOrNull(0)).firstOrNull() ?: return null
+        val subRuns = readRuns(flexColumns.getOrNull(1))
+        val artist = subRuns.firstOrNull { it != " • " && !it.equals("Song", true) && !it.equals("Video", true) }
+            ?: "Unknown Artist"
+        val durationText = subRuns.lastOrNull { it.contains(":") }
+        val durationSec = parseDurationToSeconds(durationText)
+        val thumb = extractBestThumbnail(item["thumbnail"])
+
+        return Track(
+            id = videoId,
+            title = title,
+            artist = artist,
+            durationSec = durationSec,
+            thumbnailUrl = thumb
+        )
+    }
+
+    private fun parseTwoRowItem(item: JsonObject): Any? {
+        val title = item["title"]?.jsonObject?.get("runs")?.jsonArray
+            ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+            ?: return null
+        val subtitleRuns = item["subtitle"]?.jsonObject?.get("runs")?.jsonArray
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+            .orEmpty()
+        val artist = subtitleRuns.firstOrNull { it != " • " } ?: "Unknown Artist"
+        val thumb = extractBestThumbnail(item["thumbnailRenderer"])
+
+        val nav = item["navigationEndpoint"]?.jsonObject
+        val watchVideoId = nav?.get("watchEndpoint")?.jsonObject?.get("videoId")?.jsonPrimitive?.content
+        if (watchVideoId != null) {
+            return Track(
+                id = watchVideoId,
+                title = title,
+                artist = artist,
+                thumbnailUrl = thumb
+            )
+        }
+        val browseId = nav?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content
+        if (browseId != null) {
+            return AlbumSummary(
+                browseId = browseId,
+                title = title,
+                artist = artist,
+                year = subtitleRuns.lastOrNull { it.length == 4 && it.all(Char::isDigit) },
+                thumbnailUrl = thumb
+            )
+        }
+        return null
+    }
+
+    private fun readRuns(column: JsonElement?): List<String> {
+        return column?.jsonObject
+            ?.get("musicResponsiveListItemFlexColumnRenderer")?.jsonObject
+            ?.get("text")?.jsonObject
+            ?.get("runs")?.jsonArray
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+            .orEmpty()
+    }
+
+    private fun extractBestThumbnail(thumbnailNode: JsonElement?): String? {
+        val thumbnails = thumbnailNode?.jsonObject
+            ?.get("musicThumbnailRenderer")?.jsonObject
+            ?.get("thumbnail")?.jsonObject
+            ?.get("thumbnails")?.jsonArray
+            ?: return null
+        val raw = thumbnails.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+        return raw?.replace("w120-h120", "w544-h544")?.replace("w60-h60", "w544-h544")
+    }
+
+    private fun parseDurationToSeconds(text: String?): Long {
+        if (text.isNullOrBlank()) return 0L
+        val parts = text.split(":").mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0L
+        }
+    }
+
+    fun close() {
+        client.close()
+    }
+}

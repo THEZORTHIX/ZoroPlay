@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Frosted glass squircle badge -->
+    <path
+        android:fillColor="#22FFFFFF"
+        android:pathData="M36,24 L72,24 A12,12 0 0,1 84,36 L84,72 A12,12 0 0,1 72,84 L36,84 A12,12 0 0,1 24,72 L24,36 A12,12 0 0,1 36,24 Z"
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="1.6" />
+
+    <!-- Stylized Z + Play triangle mark -->
+    <path
+        android:pathData="M36,38 L60,38 L42,66 L64,66"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="6.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="68"
+                android:endY="68"
+                android:startX="34"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#5CE1E6" android:offset="0.0" />
+                <item android:color="#8C7BFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Glowing play accent triangle on right -->
+    <path android:pathData="M65,45 L77,52 L65,59 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="77"
+                android:endY="59"
+                android:startX="65"
+                android:startY="45"
+                android:type="linear">
+                <item android:color="#5CE1E6" android:offset="0.0" />
+                <item android:color="#FFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
