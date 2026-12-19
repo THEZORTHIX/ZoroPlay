@@ -6,7 +6,16 @@ Android music player built with Kotlin, Jetpack Compose, and Media3. Made by **@
 Grab the latest signed APK from the [Releases](https://github.com/THEZORTHIX/ZoroPlay/releases) page (Android 7.0+ / API 24+).
 
 ## Screenshots
-Drop real phone screenshots into `docs/screenshots/` to display them here.
+<p align="center">
+  <img src="docs/screenshots/screenshot-1.png" width="220" alt="ZoroPlay screenshot 1" />
+  <img src="docs/screenshots/screenshot-2.png" width="220" alt="ZoroPlay screenshot 2" />
+  <img src="docs/screenshots/screenshot-3.png" width="220" alt="ZoroPlay screenshot 3" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/screenshot-4.png" width="220" alt="ZoroPlay screenshot 4" />
+  <img src="docs/screenshots/screenshot-5.png" width="220" alt="ZoroPlay screenshot 5" />
+  <img src="docs/screenshots/screenshot-6.png" width="220" alt="ZoroPlay screenshot 6" />
+</p>
 
 ## What it does
 - **Streaming & caching:** On-device stream extraction via `NewPipeExtractor`, Media3/ExoPlayer background playback, 512 MB LRU cache, and automatic retry on transient HTTP errors.
