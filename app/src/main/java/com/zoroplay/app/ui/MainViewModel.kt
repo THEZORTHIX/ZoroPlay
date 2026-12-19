@@ -103,6 +103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val appearanceState: StateFlow<AppearanceState> = app.appearancePrefs.state
 
+    val searchHistory: StateFlow<List<String>> = app.searchHistory.history
+
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
@@ -297,6 +299,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.innerTube.search(query, filter)
             }
             if (_uiState.value.searchQuery.trim() == query) {
+                if (result.tracks.isNotEmpty() || result.albums.isNotEmpty()) {
+                    app.searchHistory.add(query)
+                }
                 _uiState.update {
                     it.copy(
                         searchTracks = result.tracks,
@@ -306,6 +311,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        app.searchHistory.remove(query)
+    }
+
+    fun clearSearchHistory() {
+        app.searchHistory.clear()
     }
 
     fun playTrackWithRadio(track: Track) {

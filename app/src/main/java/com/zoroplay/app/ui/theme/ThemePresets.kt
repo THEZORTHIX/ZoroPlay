@@ -289,3 +289,40 @@ class AppearancePreferences(context: Context) {
         private const val KEY_RESOLVER_URL = "resolver_url"
     }
 }
+
+class SearchHistoryStore(context: Context) {
+    private val prefs = context.getSharedPreferences("zoroplay_search_history", Context.MODE_PRIVATE)
+    private val _history = MutableStateFlow(load())
+    val history: StateFlow<List<String>> = _history.asStateFlow()
+
+    private fun load(): List<String> {
+        val raw = prefs.getString(KEY_ITEMS, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    private fun save(items: List<String>) {
+        prefs.edit().putString(KEY_ITEMS, items.joinToString(SEP)).apply()
+        _history.value = items
+    }
+
+    fun add(query: String) {
+        val q = query.trim()
+        if (q.length < 2) return
+        val updated = (listOf(q) + _history.value.filterNot { it.equals(q, ignoreCase = true) }).take(15)
+        save(updated)
+    }
+
+    fun remove(query: String) {
+        save(_history.value.filterNot { it.equals(query, ignoreCase = true) })
+    }
+
+    fun clear() {
+        save(emptyList())
+    }
+
+    companion object {
+        private const val KEY_ITEMS = "items"
+        private const val SEP = "\u001F"
+    }
+}

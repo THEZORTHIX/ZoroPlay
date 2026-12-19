@@ -8,6 +8,7 @@ import com.zoroplay.app.data.listen.ListenTogetherClient
 import com.zoroplay.app.data.lyrics.LrcLibClient
 import com.zoroplay.app.player.OfflineDownloadManager
 import com.zoroplay.app.ui.theme.AppearancePreferences
+import com.zoroplay.app.ui.theme.SearchHistoryStore
 import com.zoroplay.innertube.InnerTube
 
 class ZoroPlayApp : Application() {
@@ -16,6 +17,8 @@ class ZoroPlayApp : Application() {
     lateinit var authManager: AuthManager
         private set
     lateinit var appearancePrefs: AppearancePreferences
+        private set
+    lateinit var searchHistory: SearchHistoryStore
         private set
     lateinit var innerTube: InnerTube
         private set
@@ -36,6 +39,7 @@ class ZoroPlayApp : Application() {
 
         authManager = AuthManager(this)
         appearancePrefs = AppearancePreferences(this)
+        searchHistory = SearchHistoryStore(this)
         val initial = authManager.session.value
 
         innerTube = InnerTube().apply {

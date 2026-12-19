@@ -504,9 +504,13 @@ private fun CarouselTrackCard(
 fun SearchScreen(
     state: MainUiState,
     likedIds: Set<String>,
+    searchHistory: List<String>,
     onQueryChange: (String) -> Unit,
     onFilterChange: (SearchFilter) -> Unit,
     onSearch: () -> Unit,
+    onSelectHistory: (String) -> Unit,
+    onRemoveHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onLike: (Track) -> Unit,
@@ -578,6 +582,51 @@ fun SearchScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = active.accent)
+                }
+            }
+        } else if (state.searchQuery.isBlank() && searchHistory.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Recent searches", style = MaterialTheme.typography.headlineSmall, color = active.textPrimary)
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = active.accent,
+                        modifier = Modifier
+                            .clickable { onClearHistory() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            items(searchHistory, key = { "hist_$it" }) { query ->
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    onClick = { onSelectHistory(query) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.History, null, tint = active.textSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = query,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = active.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { onRemoveHistory(query) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Close, "Remove", tint = active.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         } else {

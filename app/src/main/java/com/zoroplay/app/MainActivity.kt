@@ -97,6 +97,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val appearance by vm.appearanceState.collectAsState()
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
     val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
+    val searchHistory by vm.searchHistory.collectAsState()
     val activeTheme = LocalZoroTheme.current
 
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
@@ -198,9 +199,16 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 AppTab.SEARCH -> SearchScreen(
                     state = state,
                     likedIds = likedIds,
+                    searchHistory = searchHistory,
                     onQueryChange = vm::onSearchQueryChange,
                     onFilterChange = vm::onSearchFilterChange,
                     onSearch = vm::submitSearch,
+                    onSelectHistory = { query ->
+                        vm.onSearchQueryChange(query)
+                        vm.submitSearch()
+                    },
+                    onRemoveHistory = vm::removeSearchHistoryItem,
+                    onClearHistory = vm::clearSearchHistory,
                     onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
                     onOpenAlbum = vm::openRemotePlaylist,
                     onLike = vm::toggleLike,
