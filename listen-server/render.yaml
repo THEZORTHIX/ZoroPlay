@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: zoroplay-listen-server
+    runtime: docker
+    rootDir: listen-server
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true

@@ -202,6 +202,7 @@ data class AppearanceState(
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val autoPlayRadio: Boolean = true,
     val skipSilence: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
     val usePythonResolver: Boolean = false,
     val resolverUrl: String = "http://10.0.2.2:8765"
 ) {
@@ -224,6 +225,7 @@ class AppearancePreferences(context: Context) {
             }.getOrDefault(AudioQuality.HIGH),
             autoPlayRadio = prefs.getBoolean(KEY_AUTO_RADIO, true),
             skipSilence = prefs.getBoolean(KEY_SKIP_SILENCE, false),
+            playbackSpeed = prefs.getFloat(KEY_SPEED, 1.0f),
             usePythonResolver = prefs.getBoolean(KEY_USE_RESOLVER, false),
             resolverUrl = prefs.getString(KEY_RESOLVER_URL, "http://10.0.2.2:8765") ?: "http://10.0.2.2:8765"
         )
@@ -260,6 +262,11 @@ class AppearancePreferences(context: Context) {
         _state.value = _state.value.copy(skipSilence = enabled)
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        prefs.edit().putFloat(KEY_SPEED, speed).apply()
+        _state.value = _state.value.copy(playbackSpeed = speed)
+    }
+
     fun setUsePythonResolver(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_USE_RESOLVER, enabled).apply()
         _state.value = _state.value.copy(usePythonResolver = enabled)
@@ -277,6 +284,7 @@ class AppearancePreferences(context: Context) {
         private const val KEY_QUALITY = "audio_quality"
         private const val KEY_AUTO_RADIO = "auto_play_radio"
         private const val KEY_SKIP_SILENCE = "skip_silence"
+        private const val KEY_SPEED = "playback_speed"
         private const val KEY_USE_RESOLVER = "use_python_resolver"
         private const val KEY_RESOLVER_URL = "resolver_url"
     }

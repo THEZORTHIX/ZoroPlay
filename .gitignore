@@ -13,5 +13,6 @@ captures/
 *.aab
 *.keystore
 *.jks
+keystore.properties
 __pycache__/
 *.pyc

@@ -96,6 +96,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val authSession by vm.authSession.collectAsState()
     val appearance by vm.appearanceState.collectAsState()
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
+    val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
     val activeTheme = LocalZoroTheme.current
 
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
@@ -129,11 +130,14 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 appearance = appearance,
                 isSignedIn = authSession.isSignedIn,
                 cacheSizeBytes = cacheSizeBytes,
+                sleepTimerMinutesLeft = sleepTimerMinutesLeft,
                 onBack = { showSettingsScreen = false },
                 onToggleLiquidGlass = vm::setLiquidGlassEnabled,
                 onToggleDynamicColors = vm::setDynamicAlbumColors,
                 onSelectTheme = vm::setThemePreset,
                 onSelectAudioQuality = vm::setAudioQuality,
+                onSelectPlaybackSpeed = vm::setPlaybackSpeed,
+                onSelectSleepTimer = vm::setSleepTimer,
                 onToggleAutoPlayRadio = vm::setAutoPlayRadio,
                 onToggleSkipSilence = vm::setSkipSilence,
                 onClearCache = vm::clearAudioCache,

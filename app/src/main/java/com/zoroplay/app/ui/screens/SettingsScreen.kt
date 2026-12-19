@@ -23,16 +23,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
+import android.content.Intent
+import android.media.audiofx.AudioEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -62,11 +67,14 @@ fun SettingsScreen(
     appearance: AppearanceState,
     isSignedIn: Boolean,
     cacheSizeBytes: Long,
+    sleepTimerMinutesLeft: Int?,
     onBack: () -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
     onToggleDynamicColors: (Boolean) -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectAudioQuality: (AudioQuality) -> Unit,
+    onSelectPlaybackSpeed: (Float) -> Unit,
+    onSelectSleepTimer: (Int?) -> Unit,
     onToggleAutoPlayRadio: (Boolean) -> Unit,
     onToggleSkipSilence: (Boolean) -> Unit,
     onClearCache: () -> Unit,
@@ -75,6 +83,7 @@ fun SettingsScreen(
     onAccountClick: () -> Unit
 ) {
     val active = LocalZoroTheme.current
+    val context = LocalContext.current
     val cacheMb = "%.1f MB".format(cacheSizeBytes / (1024.0 * 1024.0))
 
     LazyColumn(
@@ -197,6 +206,109 @@ fun SettingsScreen(
                 checked = appearance.skipSilence,
                 onCheckedChange = onToggleSkipSilence
             )
+        }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Speed, null, tint = active.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Playback Speed", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)) { spd ->
+                            val selected = appearance.playbackSpeed == spd
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = if (selected) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
+                                onClick = { onSelectPlaybackSpeed(spd) }
+                            ) {
+                                Text(
+                                    text = "${spd}x",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) active.accent else active.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Bedtime, null, tint = active.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Sleep Timer", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                            Text(
+                                sleepTimerMinutesLeft?.let { "Pauses in $it min" } ?: "Off",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = active.textSecondary
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val options: List<Int?> = listOf(null, 15, 30, 45, 60)
+                        items(options) { mins ->
+                            val selected = (mins == null && sleepTimerMinutesLeft == null) ||
+                                (mins != null && sleepTimerMinutesLeft == mins)
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = if (selected) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
+                                onClick = { onSelectSleepTimer(mins) }
+                            ) {
+                                Text(
+                                    text = mins?.let { "${it}m" } ?: "Off",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) active.accent else active.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                onClick = {
+                    runCatching {
+                        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                        }
+                        context.startActivity(intent)
+                    }
+                }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Equalizer, null, tint = active.accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Equalizer", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("Open device audio effects", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+                    }
+                }
+            }
         }
 
         // CACHE & STORAGE
@@ -325,7 +437,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.1.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.2.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

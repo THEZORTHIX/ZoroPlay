@@ -106,6 +106,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
+    private val _sleepTimerMinutesLeft = MutableStateFlow<Int?>(null)
+    val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
+    private var sleepTimerJob: kotlinx.coroutines.Job? = null
+
     private var mediaController: MediaController? = null
     private var retriedTrackId: String? = null
 
@@ -124,6 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { future.get() }.onSuccess { controller ->
                     mediaController = controller
                     ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = app.appearancePrefs.state.value.skipSilence
+                    controller.setPlaybackSpeed(app.appearancePrefs.state.value.playbackSpeed)
                     restoreStateFromController(controller)
                     controller.addListener(object : Player.Listener {
                         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -781,6 +786,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSkipSilence(enabled: Boolean) {
         app.appearancePrefs.setSkipSilence(enabled)
         ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = enabled
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        app.appearancePrefs.setPlaybackSpeed(speed)
+        mediaController?.setPlaybackSpeed(speed)
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _sleepTimerMinutesLeft.value = null
+            showBanner("Sleep timer turned off")
+            return
+        }
+        _sleepTimerMinutesLeft.value = minutes
+        showBanner("Sleep timer set for $minutes min")
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = minutes
+            while (remaining > 0) {
+                delay(60_000L)
+                remaining--
+                _sleepTimerMinutesLeft.value = if (remaining > 0) remaining else null
+            }
+            mediaController?.pause()
+            showBanner("Sleep timer ended — playback paused")
+        }
     }
 
     fun refreshCacheSize() {
