@@ -146,6 +146,7 @@ private fun SectionHeaderRow(
 fun HomeScreen(
     state: MainUiState,
     likedIds: Set<String>,
+    mutedIds: Set<String>,
     recentTracks: List<TrackEntity>,
     isSignedIn: Boolean,
     onAccountClick: () -> Unit,
@@ -156,19 +157,20 @@ fun HomeScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit
+    onAddToPlaylist: (Track) -> Unit,
+    onDontRecommend: (Track) -> Unit
 ) {
     val active = LocalZoroTheme.current
-    val jumpBackIn = remember(recentTracks, state.homeTracks) {
-        val recents = recentTracks.map { it.toTrack() }
-        (recents + state.homeTracks).distinctBy { it.id }.take(6)
+    val jumpBackIn = remember(recentTracks, state.homeTracks, mutedIds) {
+        val recents = recentTracks.map { it.toTrack() }.filterNot { mutedIds.contains(it.id) }
+        (recents + state.homeTracks.filterNot { mutedIds.contains(it.id) }).distinctBy { it.id }.take(6)
     }
-    val recentCarousel = remember(recentTracks, state.homeTracks) {
-        if (recentTracks.isNotEmpty()) recentTracks.take(10).map { it.toTrack() }
-        else state.homeTracks.drop(6).take(10)
+    val recentCarousel = remember(recentTracks, state.homeTracks, mutedIds) {
+        if (recentTracks.isNotEmpty()) recentTracks.take(12).map { it.toTrack() }.filterNot { mutedIds.contains(it.id) }.take(10)
+        else state.homeTracks.filterNot { mutedIds.contains(it.id) }.drop(6).take(10)
     }
-    val trendingList = remember(state.homeTracks) {
-        state.homeTracks.take(12)
+    val trendingList = remember(state.homeTracks, mutedIds) {
+        state.homeTracks.filterNot { mutedIds.contains(it.id) }.take(12)
     }
 
     LazyColumn(
@@ -361,7 +363,8 @@ fun HomeScreen(
                     onClick = { onPlayTrack(track, trendingList) },
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
-                    onAddToPlaylist = { onAddToPlaylist(track) }
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    onDontRecommend = { onDontRecommend(track) }
                 )
             }
         } else if (!state.isLoadingHome) {
@@ -759,13 +762,14 @@ fun SearchScreen(
 }
 
 private enum class LibraryFilter(val label: String) {
-    ALL("All"), PLAYLISTS("Playlists"), OFFLINE("Offline"), FAVORITES("Favorites")
+    ALL("All"), PLAYLISTS("Playlists"), OFFLINE("Offline"), FAVORITES("Favorites"), RECENT("Recent")
 }
 
 @Composable
 fun LibraryScreen(
     likedTracks: List<TrackEntity>,
     downloadedTracks: List<TrackEntity>,
+    recentTracks: List<TrackEntity>,
     playlists: List<PlaylistEntity>,
     remotePlaylists: List<AlbumSummary>,
     isSignedIn: Boolean,
@@ -887,11 +891,11 @@ fun LibraryScreen(
                         )
                         SmartCollectionTile(
                             title = "Recent Spins",
-                            subtitle = "Jump back in",
+                            subtitle = "${recentTracks.size} played",
                             icon = Icons.Rounded.History,
                             colorA = Color(0xFF10B981),
                             colorB = Color(0xFF0D9488),
-                            onClick = { activeFilter = LibraryFilter.FAVORITES },
+                            onClick = { activeFilter = LibraryFilter.RECENT },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1022,6 +1026,35 @@ fun LibraryScreen(
                     onDownload = { onDownload(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) }
                 )
+            }
+        }
+
+        if (activeFilter == LibraryFilter.RECENT) {
+            item { SectionHeaderRow(title = "Recent spins (${recentTracks.size})") }
+            val rcTracks = recentTracks.map { it.toTrack() }
+            if (rcTracks.isEmpty()) {
+                item {
+                    LiquidGlassSurface(shape = RoundedCornerShape(18.dp)) {
+                        Text(
+                            text = "Songs you play will appear here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = active.textSecondary,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                items(rcTracks, key = { "rc_${it.id}" }) { track ->
+                    GlassTrackRow(
+                        track = track,
+                        isActive = currentTrackId == track.id,
+                        isLiked = likedIds.contains(track.id),
+                        onClick = { onPlayTrack(track, rcTracks) },
+                        onLike = { onLike(track) },
+                        onDownload = { onDownload(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) }
+                    )
+                }
             }
         }
     }

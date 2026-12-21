@@ -5,11 +5,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,11 +52,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zoroplay.app.ui.MainViewModel
 import com.zoroplay.app.ui.components.AddToPlaylistDialog
+import com.zoroplay.app.ui.components.DoNotRecommendDialog
 import com.zoroplay.app.ui.components.ExpandedPlayerOverlay
 import com.zoroplay.app.ui.components.FloatingMiniPlayer
 import com.zoroplay.app.ui.components.GoogleLoginDialog
 import com.zoroplay.app.ui.components.LiquidAmbientBackdrop
 import com.zoroplay.app.ui.components.LiquidGlassSurface
+import com.zoroplay.app.ui.components.LiquidPillNavBar
+import com.zoroplay.app.ui.components.NavTabItem
 import com.zoroplay.app.ui.screens.HomeScreen
 import com.zoroplay.app.ui.screens.LibraryScreen
 import com.zoroplay.app.ui.screens.ListenTogetherScreen
@@ -77,7 +85,8 @@ class MainActivity : ComponentActivity() {
             val appearance by app.appearancePrefs.state.collectAsState()
             ZoroPlayTheme(
                 preset = appearance.preset,
-                liquidGlassEnabled = appearance.liquidGlassEnabled
+                liquidGlassEnabled = appearance.liquidGlassEnabled,
+                liquidWaterEnabled = appearance.liquidWaterEnabled
             ) {
                 ZoroPlayRoot()
             }
@@ -98,15 +107,18 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
     val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
+    val mutedTracks by vm.mutedTracks.collectAsState()
     val activeTheme = LocalZoroTheme.current
 
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
+    val mutedIds = remember(mutedTracks) { mutedTracks.map { it.id }.toSet() }
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showListenScreen by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<Track?>(null) }
+    var trackToMute by remember { mutableStateOf<Track?>(null) }
 
     // Proper Android Back button / gesture navigation
     BackHandler(
@@ -132,9 +144,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 isSignedIn = authSession.isSignedIn,
                 cacheSizeBytes = cacheSizeBytes,
                 sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+                mutedTracks = mutedTracks,
                 onBack = { showSettingsScreen = false },
                 onToggleLiquidGlass = vm::setLiquidGlassEnabled,
+                onToggleLiquidWater = vm::setLiquidWaterEnabled,
                 onToggleDynamicColors = vm::setDynamicAlbumColors,
+                onSelectPlayerStyle = vm::setPlayerStyle,
+                onToggleExtraSeekBar = vm::setShowExtraSeekBar,
                 onSelectTheme = vm::setThemePreset,
                 onSelectAudioQuality = vm::setAudioQuality,
                 onSelectPlaybackSpeed = vm::setPlaybackSpeed,
@@ -142,6 +158,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onToggleAutoPlayRadio = vm::setAutoPlayRadio,
                 onToggleSkipSilence = vm::setSkipSilence,
                 onClearCache = vm::clearAudioCache,
+                onUnmuteTrack = vm::unmuteTrack,
+                onClearMutedTracks = vm::clearMutedTracks,
                 onTogglePythonResolver = vm::setUsePythonResolver,
                 onResolverUrlChange = vm::setResolverUrl,
                 onAccountClick = { showLoginDialog = true }
@@ -172,69 +190,89 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 }
             )
 
-            else -> when (currentTab) {
-                AppTab.HOME -> HomeScreen(
-                    state = state,
-                    likedIds = likedIds,
-                    recentTracks = recentlyPlayed,
-                    isSignedIn = authSession.isSignedIn,
-                    onAccountClick = { showLoginDialog = true },
-                    onListenClick = { showListenScreen = true },
-                    onAppearanceClick = {
-                        vm.refreshCacheSize()
-                        showSettingsScreen = true
+            else -> {
+                AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                        if (appearance.liquidWaterEnabled) {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val dir = if (forward) 1 else -1
+                            (slideInHorizontally(animationSpec = tween(280)) { w -> dir * (w / 5) } + fadeIn(tween(240))) togetherWith
+                                (slideOutHorizontally(animationSpec = tween(220)) { w -> -dir * (w / 6) } + fadeOut(tween(180)))
+                        } else {
+                            fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                        }
                     },
-                    onRefresh = vm::loadHome,
-                    onVibeSearch = { query ->
-                        vm.onSearchQueryChange(query)
-                        vm.submitSearch()
-                        currentTab = AppTab.SEARCH
-                    },
-                    onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
-                    onLike = vm::toggleLike,
-                    onDownload = vm::downloadTrack,
-                    onAddToPlaylist = { trackToAddToPlaylist = it }
-                )
+                    label = "tabContent"
+                ) { tab ->
+                    when (tab) {
+                        AppTab.HOME -> HomeScreen(
+                            state = state,
+                            likedIds = likedIds,
+                            mutedIds = mutedIds,
+                            recentTracks = recentlyPlayed,
+                            isSignedIn = authSession.isSignedIn,
+                            onAccountClick = { showLoginDialog = true },
+                            onListenClick = { showListenScreen = true },
+                            onAppearanceClick = {
+                                vm.refreshCacheSize()
+                                showSettingsScreen = true
+                            },
+                            onRefresh = vm::loadHome,
+                            onVibeSearch = { query ->
+                                vm.onSearchQueryChange(query)
+                                vm.submitSearch()
+                                currentTab = AppTab.SEARCH
+                            },
+                            onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                            onLike = vm::toggleLike,
+                            onDownload = vm::downloadTrack,
+                            onAddToPlaylist = { trackToAddToPlaylist = it },
+                            onDontRecommend = { trackToMute = it }
+                        )
 
-                AppTab.SEARCH -> SearchScreen(
-                    state = state,
-                    likedIds = likedIds,
-                    searchHistory = searchHistory,
-                    onQueryChange = vm::onSearchQueryChange,
-                    onFilterChange = vm::onSearchFilterChange,
-                    onSearch = vm::submitSearch,
-                    onSelectHistory = { query ->
-                        vm.onSearchQueryChange(query)
-                        vm.submitSearch()
-                    },
-                    onRemoveHistory = vm::removeSearchHistoryItem,
-                    onClearHistory = vm::clearSearchHistory,
-                    onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
-                    onOpenAlbum = vm::openRemotePlaylist,
-                    onLike = vm::toggleLike,
-                    onDownload = vm::downloadTrack,
-                    onAddToPlaylist = { trackToAddToPlaylist = it }
-                )
+                        AppTab.SEARCH -> SearchScreen(
+                            state = state,
+                            likedIds = likedIds,
+                            searchHistory = searchHistory,
+                            onQueryChange = vm::onSearchQueryChange,
+                            onFilterChange = vm::onSearchFilterChange,
+                            onSearch = vm::submitSearch,
+                            onSelectHistory = { query ->
+                                vm.onSearchQueryChange(query)
+                                vm.submitSearch()
+                            },
+                            onRemoveHistory = vm::removeSearchHistoryItem,
+                            onClearHistory = vm::clearSearchHistory,
+                            onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                            onOpenAlbum = vm::openRemotePlaylist,
+                            onLike = vm::toggleLike,
+                            onDownload = vm::downloadTrack,
+                            onAddToPlaylist = { trackToAddToPlaylist = it }
+                        )
 
-                AppTab.LIBRARY -> LibraryScreen(
-                    likedTracks = likedTracks,
-                    downloadedTracks = downloadedTracks,
-                    playlists = playlists,
-                    remotePlaylists = state.remotePlaylists,
-                    isSignedIn = authSession.isSignedIn,
-                    isSyncing = state.isSyncingLibrary,
-                    currentTrackId = state.currentTrack?.id,
-                    onSyncYouTube = vm::syncYouTubeLibrary,
-                    onCreatePlaylist = vm::createPlaylist,
-                    onOpenLocalPlaylist = vm::openLocalPlaylist,
-                    onDeleteLocalPlaylist = vm::deleteLocalPlaylist,
-                    onOpenRemotePlaylist = vm::openRemotePlaylist,
-                    onDeleteDownload = vm::deleteOfflineDownload,
-                    onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
-                    onLike = vm::toggleLike,
-                    onDownload = vm::downloadTrack,
-                    onAddToPlaylist = { trackToAddToPlaylist = it }
-                )
+                        AppTab.LIBRARY -> LibraryScreen(
+                            likedTracks = likedTracks,
+                            downloadedTracks = downloadedTracks,
+                            recentTracks = recentlyPlayed,
+                            playlists = playlists,
+                            remotePlaylists = state.remotePlaylists,
+                            isSignedIn = authSession.isSignedIn,
+                            isSyncing = state.isSyncingLibrary,
+                            currentTrackId = state.currentTrack?.id,
+                            onSyncYouTube = vm::syncYouTubeLibrary,
+                            onCreatePlaylist = vm::createPlaylist,
+                            onOpenLocalPlaylist = vm::openLocalPlaylist,
+                            onDeleteLocalPlaylist = vm::deleteLocalPlaylist,
+                            onOpenRemotePlaylist = vm::openRemotePlaylist,
+                            onDeleteDownload = vm::deleteOfflineDownload,
+                            onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                            onLike = vm::toggleLike,
+                            onDownload = vm::downloadTrack,
+                            onAddToPlaylist = { trackToAddToPlaylist = it }
+                        )
+                    }
+                }
             }
         }
 
@@ -262,54 +300,20 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
 
             Spacer(Modifier.height(10.dp))
 
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                shape = RoundedCornerShape(32.dp),
-                elevated = true
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val selected = currentTab == tab && !showSettingsScreen && !showListenScreen
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    if (selected) activeTheme.accent.copy(alpha = 0.22f)
-                                    else Color.Transparent
-                                )
-                                .clickable {
-                                    vm.closePlaylistDetail()
-                                    showSettingsScreen = false
-                                    showListenScreen = false
-                                    currentTab = tab
-                                }
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = if (selected) activeTheme.accent else activeTheme.textSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) activeTheme.accent else activeTheme.textSecondary
-                            )
-                        }
-                    }
-                }
+            val navItems = remember {
+                AppTab.entries.map { NavTabItem(icon = it.icon, label = it.label) }
             }
+            LiquidPillNavBar(
+                tabs = navItems,
+                selectedIndex = currentTab.ordinal,
+                isTabBarActive = !showSettingsScreen && !showListenScreen,
+                onSelect = { idx ->
+                    vm.closePlaylistDetail()
+                    showSettingsScreen = false
+                    showListenScreen = false
+                    currentTab = AppTab.entries[idx]
+                }
+            )
         }
 
         // Expanded Now Playing + Synced Lyrics + Queue sheet
@@ -321,6 +325,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
             Box(Modifier.fillMaxSize()) {
                 ExpandedPlayerOverlay(
                     state = state,
+                    playerStyle = appearance.playerStyle,
+                    showExtraSeekBar = appearance.showExtraSeekBar,
                     isLiked = state.currentTrack?.id?.let { likedIds.contains(it) } == true,
                     onCollapse = { isPlayerExpanded = false },
                     onTogglePlay = vm::togglePlayPause,
@@ -331,6 +337,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     onCycleRepeat = vm::cycleRepeatMode,
                     onLike = vm::toggleLike,
                     onDownload = vm::downloadTrack,
+                    onDontRecommend = { trackToMute = it },
                     onSelectQueueTrack = { vm.playTrack(it) }
                 )
             }
@@ -353,6 +360,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 playlists = playlists,
                 onSelectPlaylist = { playlistId -> vm.addTrackToPlaylist(playlistId, track) },
                 onDismiss = { trackToAddToPlaylist = null }
+            )
+        }
+        trackToMute?.let { track ->
+            DoNotRecommendDialog(
+                track = track,
+                onSelectDuration = { days -> vm.muteTrack(track, days) },
+                onDismiss = { trackToMute = null }
             )
         }
     }

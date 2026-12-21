@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ColorLens
@@ -32,9 +33,12 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WaterDrop
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +63,8 @@ import com.zoroplay.app.ui.components.LiquidGlassSurface
 import com.zoroplay.app.ui.theme.AppearanceState
 import com.zoroplay.app.ui.theme.AudioQuality
 import com.zoroplay.app.ui.theme.LocalZoroTheme
+import com.zoroplay.app.ui.theme.MutedTrack
+import com.zoroplay.app.ui.theme.PlayerStyle
 import com.zoroplay.app.ui.theme.ZoroThemePreset
 import com.zoroplay.app.ui.theme.ZoroThemes
 
@@ -68,9 +74,13 @@ fun SettingsScreen(
     isSignedIn: Boolean,
     cacheSizeBytes: Long,
     sleepTimerMinutesLeft: Int?,
+    mutedTracks: List<MutedTrack>,
     onBack: () -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
+    onToggleLiquidWater: (Boolean) -> Unit,
     onToggleDynamicColors: (Boolean) -> Unit,
+    onSelectPlayerStyle: (PlayerStyle) -> Unit,
+    onToggleExtraSeekBar: (Boolean) -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectAudioQuality: (AudioQuality) -> Unit,
     onSelectPlaybackSpeed: (Float) -> Unit,
@@ -78,6 +88,8 @@ fun SettingsScreen(
     onToggleAutoPlayRadio: (Boolean) -> Unit,
     onToggleSkipSilence: (Boolean) -> Unit,
     onClearCache: () -> Unit,
+    onUnmuteTrack: (String) -> Unit,
+    onClearMutedTracks: () -> Unit,
     onTogglePythonResolver: (Boolean) -> Unit,
     onResolverUrlChange: (String) -> Unit,
     onAccountClick: () -> Unit
@@ -119,6 +131,71 @@ fun SettingsScreen(
                 checked = appearance.liquidGlassEnabled,
                 onCheckedChange = onToggleLiquidGlass
             )
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.WaterDrop,
+                title = "Liquid Water",
+                subtitle = if (appearance.liquidWaterEnabled) "Water-ripple tabs, drifting glow & shimmer" else "Static glass (battery saver)",
+                checked = appearance.liquidWaterEnabled,
+                onCheckedChange = onToggleLiquidWater
+            )
+        }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Style, null, tint = active.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Player Style", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                            Text("Works with all themes & glass modes", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PlayerStyle.entries) { style ->
+                            val selected = appearance.playerStyle == style
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(16.dp),
+                                tint = if (selected) active.accent.copy(alpha = 0.26f) else active.glassTintMedium,
+                                onClick = { onSelectPlayerStyle(style) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = style.label,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (selected) active.accent else active.textPrimary
+                                    )
+                                    Text(
+                                        text = style.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = active.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (appearance.playerStyle != PlayerStyle.CLASSIC) {
+            item {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Show Extra Seek Bar",
+                    subtitle = if (appearance.showExtraSeekBar) "Showing horizontal bar below curved arc" else "Hidden — seek directly on the curved arc",
+                    checked = appearance.showExtraSeekBar,
+                    onCheckedChange = onToggleExtraSeekBar
+                )
+            }
         }
         item {
             SettingsToggleRow(
@@ -342,6 +419,69 @@ fun SettingsScreen(
             }
         }
 
+        // HIDDEN RECOMMENDATIONS
+        item { SectionHeader("Hidden Recommendations") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Block, null, tint = active.accent)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    "Not Recommended (${mutedTracks.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = active.textPrimary
+                                )
+                                Text(
+                                    "Songs hidden from Home & Radio",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = active.textSecondary
+                                )
+                            }
+                        }
+                        if (mutedTracks.isNotEmpty()) {
+                            Button(
+                                onClick = onClearMutedTracks,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = active.glassTintLight,
+                                    contentColor = active.textPrimary
+                                )
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                    mutedTracks.take(8).forEach { muted ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(muted.title, style = MaterialTheme.typography.bodyMedium, color = active.textPrimary, maxLines = 1)
+                                Text("${muted.artist} · ${muted.remainingLabel()}", style = MaterialTheme.typography.labelSmall, color = active.textSecondary, maxLines = 1)
+                            }
+                            IconButton(onClick = { onUnmuteTrack(muted.id) }) {
+                                Icon(Icons.Rounded.Restore, "Restore", tint = active.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // STREAM ENGINE
         item { SectionHeader("Stream Engine") }
         item {
@@ -437,7 +577,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.2.1", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.3.1", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

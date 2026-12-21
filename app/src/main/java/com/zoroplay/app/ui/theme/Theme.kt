@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.sp
 fun ZoroPlayTheme(
     preset: ZoroThemePreset = ZoroThemes.Midnight,
     liquidGlassEnabled: Boolean = true,
+    liquidWaterEnabled: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (preset.isDark) {
@@ -78,7 +79,8 @@ fun ZoroPlayTheme(
 
     CompositionLocalProvider(
         LocalZoroTheme provides preset,
-        LocalLiquidGlassEnabled provides liquidGlassEnabled
+        LocalLiquidGlassEnabled provides liquidGlassEnabled,
+        LocalLiquidWaterEnabled provides liquidWaterEnabled
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

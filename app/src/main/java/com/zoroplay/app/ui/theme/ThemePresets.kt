@@ -195,10 +195,19 @@ enum class AudioQuality(val label: String, val maxBitrateBps: Int) {
     DATA_SAVER("Data Saver (~64k)", 75_000)
 }
 
+enum class PlayerStyle(val label: String, val subtitle: String) {
+    CLASSIC("Classic", "Clean rounded cover"),
+    DISC_ARC("Disc Arc", "Vinyl stack & arc bar"),
+    EDITORIAL_OVAL("Editorial Oval", "Poster style & ±10s")
+}
+
 data class AppearanceState(
     val themeId: String = ZoroThemes.Midnight.id,
     val liquidGlassEnabled: Boolean = true,
+    val liquidWaterEnabled: Boolean = false,
     val dynamicAlbumColors: Boolean = true,
+    val playerStyle: PlayerStyle = PlayerStyle.CLASSIC,
+    val showExtraSeekBar: Boolean = false,
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val autoPlayRadio: Boolean = true,
     val skipSilence: Boolean = false,
@@ -211,6 +220,7 @@ data class AppearanceState(
 
 val LocalZoroTheme = compositionLocalOf { ZoroThemes.Midnight }
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
+val LocalLiquidWaterEnabled = compositionLocalOf { false }
 
 class AppearancePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("zoroplay_appearance", Context.MODE_PRIVATE)
@@ -219,7 +229,12 @@ class AppearancePreferences(context: Context) {
         AppearanceState(
             themeId = prefs.getString(KEY_THEME, ZoroThemes.Midnight.id) ?: ZoroThemes.Midnight.id,
             liquidGlassEnabled = prefs.getBoolean(KEY_GLASS, true),
+            liquidWaterEnabled = prefs.getBoolean(KEY_LIQUID_WATER, false),
             dynamicAlbumColors = prefs.getBoolean(KEY_DYNAMIC_COLORS, true),
+            playerStyle = runCatching {
+                PlayerStyle.valueOf(prefs.getString(KEY_PLAYER_STYLE, PlayerStyle.CLASSIC.name) ?: PlayerStyle.CLASSIC.name)
+            }.getOrDefault(PlayerStyle.CLASSIC),
+            showExtraSeekBar = prefs.getBoolean(KEY_EXTRA_SEEK_BAR, false),
             audioQuality = runCatching {
                 AudioQuality.valueOf(prefs.getString(KEY_QUALITY, AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name)
             }.getOrDefault(AudioQuality.HIGH),
@@ -240,6 +255,21 @@ class AppearancePreferences(context: Context) {
     fun setLiquidGlassEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_GLASS, enabled).apply()
         _state.value = _state.value.copy(liquidGlassEnabled = enabled)
+    }
+
+    fun setLiquidWaterEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIQUID_WATER, enabled).apply()
+        _state.value = _state.value.copy(liquidWaterEnabled = enabled)
+    }
+
+    fun setPlayerStyle(style: PlayerStyle) {
+        prefs.edit().putString(KEY_PLAYER_STYLE, style.name).apply()
+        _state.value = _state.value.copy(playerStyle = style)
+    }
+
+    fun setShowExtraSeekBar(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EXTRA_SEEK_BAR, enabled).apply()
+        _state.value = _state.value.copy(showExtraSeekBar = enabled)
     }
 
     fun setDynamicAlbumColors(enabled: Boolean) {
@@ -280,6 +310,9 @@ class AppearancePreferences(context: Context) {
     companion object {
         private const val KEY_THEME = "theme_id"
         private const val KEY_GLASS = "liquid_glass_enabled"
+        private const val KEY_LIQUID_WATER = "liquid_water_enabled"
+        private const val KEY_PLAYER_STYLE = "player_style"
+        private const val KEY_EXTRA_SEEK_BAR = "show_extra_seek_bar"
         private const val KEY_DYNAMIC_COLORS = "dynamic_album_colors"
         private const val KEY_QUALITY = "audio_quality"
         private const val KEY_AUTO_RADIO = "auto_play_radio"
@@ -324,5 +357,89 @@ class SearchHistoryStore(context: Context) {
     companion object {
         private const val KEY_ITEMS = "items"
         private const val SEP = "\u001F"
+    }
+}
+
+data class MutedTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val expiresAtMs: Long? // null = permanent
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs != null && nowMs >= expiresAtMs
+
+    fun remainingLabel(nowMs: Long = System.currentTimeMillis()): String {
+        val exp = expiresAtMs ?: return "Permanently hidden"
+        val diffMs = (exp - nowMs).coerceAtLeast(0L)
+        val hours = diffMs / 3_600_000L
+        return when {
+            hours >= 24 -> "Hidden for ${(hours + 23) / 24}d"
+            hours >= 1 -> "Hidden for ${hours}h"
+            else -> "Expiring soon"
+        }
+    }
+}
+
+class NotRecommendStore(context: Context) {
+    private val prefs = context.getSharedPreferences("zoroplay_not_recommend", Context.MODE_PRIVATE)
+    private val _items = MutableStateFlow(loadActive())
+    val items: StateFlow<List<MutedTrack>> = _items.asStateFlow()
+
+    private fun loadActive(): List<MutedTrack> {
+        val raw = prefs.getString(KEY_ITEMS, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val now = System.currentTimeMillis()
+        val parsed = raw.split(ROW_SEP).mapNotNull { row ->
+            val parts = row.split(COL_SEP)
+            if (parts.size < 4) return@mapNotNull null
+            val exp = parts[3].toLongOrNull()?.takeIf { it > 0L }
+            MutedTrack(
+                id = parts[0],
+                title = parts[1],
+                artist = parts[2],
+                expiresAtMs = exp
+            )
+        }.filterNot { it.isExpired(now) }
+        return parsed
+    }
+
+    private fun save(list: List<MutedTrack>) {
+        val encoded = list.joinToString(ROW_SEP) { item ->
+            val safeTitle = item.title.replace(COL_SEP, " ").replace(ROW_SEP, " ")
+            val safeArtist = item.artist.replace(COL_SEP, " ").replace(ROW_SEP, " ")
+            listOf(item.id, safeTitle, safeArtist, (item.expiresAtMs ?: -1L).toString()).joinToString(COL_SEP)
+        }
+        prefs.edit().putString(KEY_ITEMS, encoded).apply()
+        _items.value = list
+    }
+
+    fun mute(id: String, title: String, artist: String, durationDays: Int?) {
+        val now = System.currentTimeMillis()
+        val exp = durationDays?.let { now + it.toLong() * 24L * 3_600_000L }
+        val active = loadActive().filterNot { it.id == id }
+        save(listOf(MutedTrack(id = id, title = title, artist = artist, expiresAtMs = exp)) + active)
+    }
+
+    fun unmute(id: String) {
+        save(loadActive().filterNot { it.id == id })
+    }
+
+    fun clearAll() {
+        save(emptyList())
+    }
+
+    fun mutedIds(): Set<String> {
+        val active = loadActive()
+        if (active.size != _items.value.size) {
+            save(active)
+        }
+        return active.map { it.id }.toSet()
+    }
+
+    companion object {
+        private const val KEY_ITEMS = "muted_tracks"
+        private const val ROW_SEP = "\u001E"
+        private const val COL_SEP = "\u001F"
     }
 }

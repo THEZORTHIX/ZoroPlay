@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
@@ -44,6 +45,7 @@ fun GlassTrackRow(
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
     onAddToPlaylist: (() -> Unit)? = null,
+    onDontRecommend: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val theme = LocalZoroTheme.current
@@ -104,36 +106,50 @@ fun GlassTrackRow(
                 )
             }
 
+            if (onDontRecommend != null) {
+                IconButton(onClick = onDontRecommend, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = "Don't recommend",
+                        tint = theme.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             if (onAddToPlaylist != null) {
-                IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         contentDescription = "Add to playlist",
-                        tint = theme.textSecondary
+                        tint = theme.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-            IconButton(onClick = onLike, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onLike, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "Like",
-                    tint = if (isLiked) ZoroAccentWarm else theme.textSecondary
+                    tint = if (isLiked) ZoroAccentWarm else theme.textSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Remove",
-                        tint = theme.textSecondary
+                        tint = theme.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             } else {
-                IconButton(onClick = onDownload, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = "Download offline",
-                        tint = theme.textSecondary
+                        tint = theme.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

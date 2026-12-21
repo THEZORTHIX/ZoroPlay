@@ -28,6 +28,8 @@ import com.zoroplay.app.player.PlaybackService
 import com.zoroplay.app.player.toMediaItem
 import com.zoroplay.app.ui.theme.AppearanceState
 import com.zoroplay.app.ui.theme.AudioQuality
+import com.zoroplay.app.ui.theme.MutedTrack
+import com.zoroplay.app.ui.theme.PlayerStyle
 import com.zoroplay.app.ui.theme.ZoroAccent
 import com.zoroplay.app.ui.theme.ZoroAccentSecondary
 import com.zoroplay.innertube.SearchFilter
@@ -104,6 +106,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appearanceState: StateFlow<AppearanceState> = app.appearancePrefs.state
 
     val searchHistory: StateFlow<List<String>> = app.searchHistory.history
+
+    val mutedTracks: StateFlow<List<MutedTrack>> = app.notRecommendStore.items
 
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
@@ -246,7 +250,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadHome() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingHome = true) }
-            val tracks = app.innerTube.getTrendingTracks()
+            val muted = app.notRecommendStore.mutedIds()
+            val tracks = app.innerTube.getTrendingTracks().filterNot { muted.contains(it.id) }
             _uiState.update { it.copy(homeTracks = tracks, isLoadingHome = false) }
         }
     }
@@ -328,7 +333,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.innerTube.getRelatedTracks(track.id)
             }
             if (related.isNotEmpty() && _uiState.value.currentTrack?.id == track.id) {
-                val radioQueue = (listOf(track) + related)
+                val muted = app.notRecommendStore.mutedIds()
+                val radioQueue = (listOf(track) + related.filterNot { muted.contains(it.id) })
                     .distinctBy { it.id }
                     .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
                 _uiState.update { it.copy(queue = radioQueue) }
@@ -570,6 +576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.innerTube.getRelatedTracks(current.id)
             }
             val existingIds = _uiState.value.queue.map { it.id }.toSet()
+            val mutedIds = app.notRecommendStore.mutedIds()
             val existingKeys = _uiState.value.queue
                 .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
                 .toSet()
@@ -577,7 +584,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctBy { it.id }
                 .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
                 .filterNot {
-                    existingIds.contains(it.id) ||
+                    mutedIds.contains(it.id) ||
+                        existingIds.contains(it.id) ||
                         existingKeys.contains("${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}")
                 }
             if (fresh.isNotEmpty()) {
@@ -768,6 +776,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiquidGlassEnabled(enabled: Boolean) {
         app.appearancePrefs.setLiquidGlassEnabled(enabled)
+    }
+
+    fun setLiquidWaterEnabled(enabled: Boolean) {
+        app.appearancePrefs.setLiquidWaterEnabled(enabled)
+    }
+
+    fun setPlayerStyle(style: PlayerStyle) {
+        app.appearancePrefs.setPlayerStyle(style)
+    }
+
+    fun setShowExtraSeekBar(enabled: Boolean) {
+        app.appearancePrefs.setShowExtraSeekBar(enabled)
+    }
+
+    fun muteTrack(track: Track, durationDays: Int?) {
+        app.notRecommendStore.mute(track.id, track.title, track.artist, durationDays)
+        val label = durationDays?.let { if (it == 1) "1 day" else "$it days" } ?: "permanently"
+        val wasCurrent = _uiState.value.currentTrack?.id == track.id
+        _uiState.update { state ->
+            state.copy(
+                homeTracks = state.homeTracks.filterNot { it.id == track.id },
+                queue = state.queue.filterNot { it.id == track.id }
+            )
+        }
+        if (wasCurrent) {
+            skipNext()
+        }
+        showBanner("Hidden \"${track.title}\" ($label)")
+    }
+
+    fun unmuteTrack(trackId: String) {
+        app.notRecommendStore.unmute(trackId)
+        showBanner("Track restored to recommendations")
+    }
+
+    fun clearMutedTracks() {
+        app.notRecommendStore.clearAll()
+        showBanner("Cleared hidden recommendations")
     }
 
     fun setUsePythonResolver(enabled: Boolean) {
