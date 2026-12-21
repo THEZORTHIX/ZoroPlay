@@ -7,6 +7,7 @@ import com.zoroplay.app.data.db.ZoroPlayDatabase
 import com.zoroplay.app.data.listen.ListenTogetherClient
 import com.zoroplay.app.data.lyrics.LrcLibClient
 import com.zoroplay.app.player.OfflineDownloadManager
+import com.zoroplay.app.player.StreamHeaderRegistry
 import com.zoroplay.app.ui.theme.AppearancePreferences
 import com.zoroplay.app.ui.theme.NotRecommendStore
 import com.zoroplay.app.ui.theme.SearchHistoryStore
@@ -42,6 +43,7 @@ class ZoroPlayApp : Application() {
 
         authManager = AuthManager(this)
         appearancePrefs = AppearancePreferences(this)
+        StreamHeaderRegistry.safePlaybackMode = appearancePrefs.state.value.safePlaybackMode
         searchHistory = SearchHistoryStore(this)
         notRecommendStore = NotRecommendStore(this)
         val initial = authManager.session.value

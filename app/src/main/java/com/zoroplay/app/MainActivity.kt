@@ -157,6 +157,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onSelectSleepTimer = vm::setSleepTimer,
                 onToggleAutoPlayRadio = vm::setAutoPlayRadio,
                 onToggleSkipSilence = vm::setSkipSilence,
+                onToggleSafePlayback = vm::setSafePlaybackMode,
+                onTogglePreferOpus = vm::setPreferOpus,
                 onClearCache = vm::clearAudioCache,
                 onUnmuteTrack = vm::unmuteTrack,
                 onClearMutedTracks = vm::clearMutedTracks,
@@ -219,6 +221,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                                 showSettingsScreen = true
                             },
                             onRefresh = vm::loadHome,
+                            onOpenJumpBackIn = { tracks -> vm.openTrackCollection("Jump back in", tracks) },
+                            onOpenTrending = { tracks -> vm.openTrackCollection("Trending now", tracks) },
                             onVibeSearch = { query ->
                                 vm.onSearchQueryChange(query)
                                 vm.submitSearch()

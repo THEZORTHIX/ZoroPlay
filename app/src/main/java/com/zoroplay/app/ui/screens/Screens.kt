@@ -153,6 +153,8 @@ fun HomeScreen(
     onListenClick: () -> Unit,
     onAppearanceClick: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenJumpBackIn: (List<Track>) -> Unit,
+    onOpenTrending: (List<Track>) -> Unit,
     onVibeSearch: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onLike: (Track) -> Unit,
@@ -161,9 +163,12 @@ fun HomeScreen(
     onDontRecommend: (Track) -> Unit
 ) {
     val active = LocalZoroTheme.current
-    val jumpBackIn = remember(recentTracks, state.homeTracks, mutedIds) {
+    val jumpBackInAll = remember(recentTracks, state.homeTracks, mutedIds) {
         val recents = recentTracks.map { it.toTrack() }.filterNot { mutedIds.contains(it.id) }
-        (recents + state.homeTracks.filterNot { mutedIds.contains(it.id) }).distinctBy { it.id }.take(6)
+        (recents + state.homeTracks.filterNot { mutedIds.contains(it.id) }).distinctBy { it.id }
+    }
+    val jumpBackIn = remember(jumpBackInAll) {
+        jumpBackInAll.take(6)
     }
     val recentCarousel = remember(recentTracks, state.homeTracks, mutedIds) {
         if (recentTracks.isNotEmpty()) recentTracks.take(12).map { it.toTrack() }.filterNot { mutedIds.contains(it.id) }.take(10)
@@ -265,7 +270,11 @@ fun HomeScreen(
             }
         } else if (jumpBackIn.isNotEmpty()) {
             item {
-                SectionHeaderRow(title = "Jump back in", subtitle = "Your mix", onActionClick = onRefresh)
+                SectionHeaderRow(
+                    title = "Jump back in",
+                    subtitle = "Your mix",
+                    onActionClick = { onOpenJumpBackIn(jumpBackInAll) }
+                )
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -353,7 +362,11 @@ fun HomeScreen(
         // Trending Now (clean list)
         if (trendingList.isNotEmpty()) {
             item {
-                SectionHeaderRow(title = "Trending now", subtitle = "Popular picks", onActionClick = onRefresh)
+                SectionHeaderRow(
+                    title = "Trending now",
+                    subtitle = "Popular picks",
+                    onActionClick = { onOpenTrending(state.homeTracks.filterNot { mutedIds.contains(it.id) }) }
+                )
             }
             items(trendingList, key = { "home_${it.id}" }) { track ->
                 GlassTrackRow(

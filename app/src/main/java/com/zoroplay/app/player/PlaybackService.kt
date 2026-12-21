@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
-import com.zoroplay.app.MainActivity
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -13,8 +12,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -23,12 +21,20 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.zoroplay.app.MainActivity
 import com.zoroplay.innertube.models.Track
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+private const val DEFAULT_STREAM_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 /**
- * Shared LRU audio cache (512 MB default) for instant replay and offline caching.
+ * Shared LRU audio cache (512 MB default) with corruption auto-recovery
+ * and per-track eviction to eliminate ERROR_CODE_FAILED_RUNTIME_CHECK caused
+ * by mismatched or partially cached chunks.
  */
 object AudioCacheHolder {
     private const val MAX_CACHE_BYTES = 512L * 1024L * 1024L
@@ -36,13 +42,29 @@ object AudioCacheHolder {
     @Volatile
     private var cache: SimpleCache? = null
 
+    @OptIn(UnstableApi::class)
     fun get(context: Context): SimpleCache {
         return cache ?: synchronized(this) {
-            cache ?: SimpleCache(
-                File(context.cacheDir, "zoroplay_audio_cache"),
+            cache ?: createOrRecover(context).also { cache = it }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createOrRecover(context: Context): SimpleCache {
+        val dir = File(context.cacheDir, "zoroplay_audio_cache")
+        return try {
+            SimpleCache(
+                dir,
                 LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
                 StandaloneDatabaseProvider(context)
-            ).also { cache = it }
+            )
+        } catch (_: Throwable) {
+            runCatching { dir.deleteRecursively() }
+            SimpleCache(
+                dir,
+                LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+                StandaloneDatabaseProvider(context)
+            )
         }
     }
 
@@ -52,133 +74,58 @@ object AudioCacheHolder {
     }
 
     @OptIn(UnstableApi::class)
+    fun removeTrack(context: Context, trackId: String) {
+        runCatching {
+            val c = get(context)
+            val prefix = "${trackId}_"
+            c.keys.toList()
+                .filter { it == trackId || it.startsWith(prefix) }
+                .forEach { key -> runCatching { c.removeResource(key) } }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     fun clearCache(context: Context) {
         runCatching {
             val c = get(context)
-            c.keys.toList().forEach { key -> c.removeResource(key) }
+            c.keys.toList().forEach { key -> runCatching { c.removeResource(key) } }
         }
     }
+}
+
+/**
+ * Coordinates per-stream User-Agent headers and safe cache-bypass flags between
+ * the resolver and ExoPlayer's OkHttp data source.
+ */
+object StreamHeaderRegistry {
+    private val userAgentsByUrl = ConcurrentHashMap<String, String>()
+    private val bypassUrls = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    var safePlaybackMode: Boolean = false
+
+    fun register(url: String, userAgent: String?, bypassCache: Boolean = false) {
+        if (!userAgent.isNullOrBlank()) {
+            userAgentsByUrl[url] = userAgent
+        }
+        if (bypassCache) {
+            bypassUrls.add(url)
+        } else {
+            bypassUrls.remove(url)
+        }
+        // Keep maps bounded so memory never grows over long listening sessions
+        if (userAgentsByUrl.size > 60) userAgentsByUrl.clear()
+        if (bypassUrls.size > 60) bypassUrls.clear()
+    }
+
+    fun userAgentFor(url: String): String = userAgentsByUrl[url] ?: DEFAULT_STREAM_UA
+
+    fun shouldBypassCache(url: String): Boolean = safePlaybackMode || bypassUrls.contains(url)
 }
 
 object ActivePlayerHolder {
     @Volatile
     var exoPlayer: ExoPlayer? = null
-}
-
-/**
- * Streams googlevideo.com URLs in bounded 512 KB HTTP Range chunks.
- * YouTube's CDN rejects open-ended `Range: bytes=0-` requests with HTTP 403,
- * while accepting bounded `Range: bytes=start-end` requests with HTTP 206.
- * This DataSource seamlessly advances chunk-by-chunk until the full track finishes.
- */
-@OptIn(UnstableApi::class)
-class ChunkedGoogleVideoDataSource(
-    private val upstream: DataSource,
-    private val chunkSize: Long = 512L * 1024L
-) : DataSource {
-
-    private var currentSpec: DataSpec? = null
-    private var nextPosition: Long = 0L
-    private var bytesRemainingInStream: Long = C.LENGTH_UNSET.toLong()
-    private var chunkBytesRemaining: Long = 0L
-    private var isChunked: Boolean = false
-
-    override fun addTransferListener(transferListener: TransferListener) {
-        upstream.addTransferListener(transferListener)
-    }
-
-    override fun open(dataSpec: DataSpec): Long {
-        currentSpec = dataSpec
-        val uriStr = dataSpec.uri.toString()
-        isChunked = uriStr.contains("googlevideo.com")
-
-        if (!isChunked) {
-            return upstream.open(dataSpec)
-        }
-
-        nextPosition = dataSpec.position
-        bytesRemainingInStream = dataSpec.length
-        openNextChunk()
-        return bytesRemainingInStream
-    }
-
-    private fun openNextChunk(): Boolean {
-        val base = currentSpec ?: return false
-        if (bytesRemainingInStream == 0L) return false
-
-        val requestLen = if (bytesRemainingInStream != C.LENGTH_UNSET.toLong()) {
-            minOf(chunkSize, bytesRemainingInStream)
-        } else {
-            chunkSize
-        }
-
-        val chunkSpec = base.buildUpon()
-            .setPosition(nextPosition)
-            .setLength(requestLen)
-            .build()
-
-        runCatching { upstream.close() }
-        val openedLen = upstream.open(chunkSpec)
-        if (openedLen == C.LENGTH_UNSET.toLong() || openedLen <= 0L) {
-            chunkBytesRemaining = requestLen
-        } else {
-            chunkBytesRemaining = openedLen
-        }
-
-        // Discover total stream size from Content-Range header on the first chunk if unknown
-        if (bytesRemainingInStream == C.LENGTH_UNSET.toLong()) {
-            val contentRange = upstream.responseHeaders["Content-Range"]?.firstOrNull()
-                ?: upstream.responseHeaders["content-range"]?.firstOrNull()
-            val total = contentRange?.substringAfter("/")?.trim()?.toLongOrNull()
-            if (total != null && total > nextPosition) {
-                bytesRemainingInStream = total - nextPosition
-            }
-        }
-        return true
-    }
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        if (!isChunked) {
-            return upstream.read(buffer, offset, length)
-        }
-        if (length == 0) return 0
-        if (bytesRemainingInStream == 0L) return C.RESULT_END_OF_INPUT
-
-        val toRead = if (bytesRemainingInStream != C.LENGTH_UNSET.toLong()) {
-            minOf(length.toLong(), bytesRemainingInStream).toInt()
-        } else {
-            length
-        }
-
-        var read = upstream.read(buffer, offset, toRead)
-        if (read == C.RESULT_END_OF_INPUT) {
-            if (bytesRemainingInStream == 0L) return C.RESULT_END_OF_INPUT
-            if (chunkBytesRemaining > 0L && bytesRemainingInStream == C.LENGTH_UNSET.toLong()) {
-                return C.RESULT_END_OF_INPUT
-            }
-            if (!openNextChunk()) return C.RESULT_END_OF_INPUT
-            read = upstream.read(buffer, offset, toRead)
-            if (read == C.RESULT_END_OF_INPUT) return C.RESULT_END_OF_INPUT
-        }
-
-        if (read > 0) {
-            nextPosition += read
-            if (chunkBytesRemaining > 0L) chunkBytesRemaining -= read
-            if (bytesRemainingInStream != C.LENGTH_UNSET.toLong()) {
-                bytesRemainingInStream = (bytesRemainingInStream - read).coerceAtLeast(0L)
-            }
-        }
-        return read
-    }
-
-    override fun getUri(): Uri? = upstream.uri ?: currentSpec?.uri
-
-    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
-
-    override fun close() {
-        currentSpec = null
-        upstream.close()
-    }
 }
 
 class PlaybackService : MediaSessionService() {
@@ -188,15 +135,41 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val okHttp = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val matchedUa = StreamHeaderRegistry.userAgentFor(url)
+                val updated = req.newBuilder()
+                    .header("User-Agent", matchedUa)
+                    .build()
+                chain.proceed(updated)
+            }
             .build()
+
         val okHttpFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0")
+            .setUserAgent(DEFAULT_STREAM_UA)
+
         val cacheFactory = CacheDataSource.Factory()
             .setCache(AudioCacheHolder.get(this))
             .setUpstreamDataSourceFactory(okHttpFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .setFlags(
+                CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR or
+                    CacheDataSource.FLAG_IGNORE_CACHE_FOR_UNSET_LENGTH_REQUESTS
+            )
+
+        // Route directly through OkHttp when Safe Playback Mode is enabled or a stream is retrying,
+        // and let DefaultDataSource handle file:// offline downloads cleanly.
+        val smartHttpFactory = DataSource.Factory {
+            val cached = cacheFactory.createDataSource()
+            val direct = okHttpFactory.createDataSource()
+            SmartCacheRouterDataSource(cached, direct)
+        }
+        val mediaDataSourceFactory = DefaultDataSource.Factory(this, smartHttpFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -204,7 +177,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaDataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -240,13 +213,76 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
-fun Track.toMediaItem(streamUrl: String, mimeType: String? = null): MediaItem {
+/**
+ * Dynamically picks either the cached DataSource or direct OkHttp DataSource per request
+ * so retries and Safe Playback Mode bypass disk cache immediately without rebuilding ExoPlayer.
+ */
+@OptIn(UnstableApi::class)
+private class SmartCacheRouterDataSource(
+    private val cached: DataSource,
+    private val direct: DataSource
+) : DataSource {
+    private var active: DataSource = cached
+    private var listener: androidx.media3.datasource.TransferListener? = null
+
+    override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+        listener = transferListener
+        cached.addTransferListener(transferListener)
+        direct.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+        val url = dataSpec.uri.toString()
+        active = if (StreamHeaderRegistry.shouldBypassCache(url)) direct else cached
+        return try {
+            active.open(dataSpec)
+        } catch (err: Throwable) {
+            // If cached open threw a runtime check / cache error, retry directly over HTTP
+            if (active === cached) {
+                runCatching { cached.close() }
+                active = direct
+                direct.open(dataSpec)
+            } else {
+                throw err
+            }
+        }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        return active.read(buffer, offset, length)
+    }
+
+    override fun getUri(): Uri? = active.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
+
+    override fun close() {
+        active.close()
+    }
+}
+
+fun Track.toMediaItem(
+    streamUrl: String,
+    mimeType: String? = null,
+    bitrate: Int = 0,
+    isLocalFile: Boolean = false
+): MediaItem {
     val cleanMime = mimeType?.substringBefore(";")?.trim()?.takeIf { it.isNotEmpty() }
+    val uri = if (isLocalFile && !streamUrl.startsWith("file://") && !streamUrl.startsWith("content://")) {
+        Uri.fromFile(File(streamUrl))
+    } else {
+        Uri.parse(streamUrl)
+    }
+    // Unique cache key per track + container format + bitrate prevents codec/header collisions!
+    val cacheKey = if (isLocalFile) null else "${id}_${cleanMime ?: "audio"}_${bitrate}"
+
     return MediaItem.Builder()
         .setMediaId(id)
-        .setUri(streamUrl)
-        .setCustomCacheKey(id)
-        .apply { if (cleanMime != null) setMimeType(cleanMime) }
+        .setUri(uri)
+        .apply {
+            if (cacheKey != null) setCustomCacheKey(cacheKey)
+            if (cleanMime != null && !isLocalFile) setMimeType(cleanMime)
+        }
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)

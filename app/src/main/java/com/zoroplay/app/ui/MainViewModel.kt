@@ -25,7 +25,9 @@ import com.zoroplay.app.data.lyrics.LyricsPayload
 import com.zoroplay.app.player.ActivePlayerHolder
 import com.zoroplay.app.player.AudioCacheHolder
 import com.zoroplay.app.player.PlaybackService
+import com.zoroplay.app.player.StreamHeaderRegistry
 import com.zoroplay.app.player.toMediaItem
+import com.zoroplay.innertube.models.AudioStream
 import com.zoroplay.app.ui.theme.AppearanceState
 import com.zoroplay.app.ui.theme.AudioQuality
 import com.zoroplay.app.ui.theme.MutedTrack
@@ -117,7 +119,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var sleepTimerJob: kotlinx.coroutines.Job? = null
 
     private var mediaController: MediaController? = null
-    private var retriedTrackId: String? = null
+    private var playJob: kotlinx.coroutines.Job? = null
+    private var activeCandidates: List<AudioStream> = emptyList()
+    private var activeCandidateIndex: Int = 0
+    private var didFreshReResolve: Boolean = false
+    private var failedTrackId: String? = null
 
     init {
         connectMediaController()
@@ -133,7 +139,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             {
                 runCatching { future.get() }.onSuccess { controller ->
                     mediaController = controller
-                    ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = app.appearancePrefs.state.value.skipSilence
+                    ActivePlayerHolder.exoPlayer?.skipSilenceEnabled =
+                        app.appearancePrefs.state.value.skipSilence && !app.appearancePrefs.state.value.safePlaybackMode
                     controller.setPlaybackSpeed(app.appearancePrefs.state.value.playbackSpeed)
                     restoreStateFromController(controller)
                     controller.addListener(object : Player.Listener {
@@ -155,20 +162,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         override fun onPlayerError(error: PlaybackException) {
                             val current = _uiState.value.currentTrack
-                            val isBadHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                            if (current != null && isBadHttp && retriedTrackId != current.id) {
-                                retriedTrackId = current.id
+                            val recoverable = error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+                                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+
+                            if (current != null && recoverable) {
                                 val resumePos = _uiState.value.positionMs.coerceAtLeast(0L)
-                                retryWithFreshStream(current, resumePos)
-                            } else {
-                                _uiState.update {
-                                    it.copy(
-                                        isBuffering = false,
-                                        isPlaying = false,
-                                        statusBanner = "Player error: ${error.errorCodeName} (${error.message ?: "unknown"})"
-                                    )
+                                AudioCacheHolder.removeTrack(app, current.id)
+
+                                // Step 1: Try the next candidate stream already fetched (M4A -> Opus -> lower bitrate)
+                                val nextIdx = activeCandidateIndex + 1
+                                if (failedTrackId == current.id && nextIdx < activeCandidates.size && nextIdx < 4) {
+                                    activeCandidateIndex = nextIdx
+                                    val fallback = activeCandidates[nextIdx]
+                                    startStreamPlayback(current, fallback, resumePos, bypassCache = true)
+                                    return
                                 }
+
+                                // Step 2: Do one fresh re-resolve with flipped codec preference and cache bypass
+                                if (!didFreshReResolve) {
+                                    didFreshReResolve = true
+                                    retryWithFreshStream(current, resumePos, flipCodec = true)
+                                    return
+                                }
+                            }
+
+                            _uiState.update {
+                                it.copy(
+                                    isBuffering = false,
+                                    isPlaying = false,
+                                    statusBanner = "Playback failed: ${error.errorCodeName}"
+                                )
                             }
                         }
                     })
@@ -342,18 +372,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun retryWithFreshStream(track: Track, resumePositionMs: Long) {
-        viewModelScope.launch {
+    private fun startStreamPlayback(
+        track: Track,
+        stream: AudioStream,
+        resumePositionMs: Long = 0L,
+        bypassCache: Boolean = false
+    ) {
+        val controller = mediaController ?: run {
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    statusBanner = "Audio service is still starting — tap the song again."
+                )
+            }
+            return
+        }
+        StreamHeaderRegistry.register(
+            url = stream.url,
+            userAgent = stream.userAgent,
+            bypassCache = bypassCache || app.appearancePrefs.state.value.safePlaybackMode
+        )
+        runCatching {
+            controller.stop()
+            controller.clearMediaItems()
+            controller.setMediaItem(
+                track.toMediaItem(
+                    streamUrl = stream.url,
+                    mimeType = stream.mimeType,
+                    bitrate = stream.bitrate,
+                    isLocalFile = false
+                )
+            )
+            controller.prepare()
+            if (resumePositionMs > 0L) controller.seekTo(resumePositionMs)
+            controller.play()
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    statusBanner = "Playback error: ${err.message ?: err::class.simpleName}"
+                )
+            }
+        }
+    }
+
+    private fun retryWithFreshStream(track: Track, resumePositionMs: Long, flipCodec: Boolean = false) {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
             _uiState.update { it.copy(isBuffering = true) }
             val appearance = app.appearancePrefs.state.value
-            val (stream, err) = withContext(Dispatchers.IO) {
+            val useOpus = if (flipCodec) !appearance.preferOpus else appearance.preferOpus
+            val (candidates, err) = withContext(Dispatchers.IO) {
                 if (appearance.usePythonResolver) {
-                    app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                    val (s, e) = app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                    listOfNotNull(s) to e
                 } else {
-                    app.innerTube.getAudioStreamWithError(track.id, appearance.audioQuality.maxBitrateBps)
+                    app.innerTube.getAudioStreamCandidates(
+                        videoId = track.id,
+                        maxBitrateBps = appearance.audioQuality.maxBitrateBps,
+                        preferOpus = useOpus
+                    )
                 }
             }
-            if (stream == null) {
+            if (_uiState.value.currentTrack?.id != track.id) return@launch
+            if (candidates.isEmpty()) {
                 _uiState.update {
                     it.copy(
                         isBuffering = false,
@@ -363,18 +446,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            mediaController?.apply {
-                setMediaItem(track.toMediaItem(stream.url, stream.mimeType))
-                prepare()
-                if (resumePositionMs > 0L) seekTo(resumePositionMs)
-                play()
-            }
+            activeCandidates = candidates
+            activeCandidateIndex = 0
+            failedTrackId = track.id
+            startStreamPlayback(track, candidates.first(), resumePositionMs, bypassCache = true)
         }
     }
 
     fun playTrack(track: Track, newQueue: List<Track>? = null, broadcast: Boolean = true) {
-        if (retriedTrackId != track.id) retriedTrackId = null
-        viewModelScope.launch {
+        playJob?.cancel()
+        failedTrackId = track.id
+        activeCandidates = emptyList()
+        activeCandidateIndex = 0
+        didFreshReResolve = false
+
+        playJob = viewModelScope.launch {
             _uiState.update { state ->
                 val updatedQueue = newQueue ?: if (state.queue.any { it.id == track.id }) {
                     state.queue
@@ -397,47 +483,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 (existing ?: TrackEntity.fromTrack(track)).copy(lastPlayedAt = System.currentTimeMillis())
             )
 
-            // Prefer offline file if downloaded, otherwise resolve via selected stream engine on IO thread
-            val localFile = existing?.localPath?.takeIf { existing.isDownloaded }
-            val appearance = app.appearancePrefs.state.value
-            val resolvedStream = if (localFile == null) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            // Prefer offline file if downloaded and exists on disk
+            val localFile = existing?.localPath
+                ?.takeIf { existing.isDownloaded && java.io.File(it).exists() }
+
+            if (localFile != null) {
+                val controller = mediaController ?: return@launch
+                runCatching {
+                    controller.stop()
+                    controller.clearMediaItems()
+                    controller.setMediaItem(track.toMediaItem(streamUrl = localFile, isLocalFile = true))
+                    controller.prepare()
+                    controller.play()
+                }
+            } else {
+                val appearance = app.appearancePrefs.state.value
+                val (candidates, err) = withContext(Dispatchers.IO) {
                     if (appearance.usePythonResolver) {
-                        app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                        val (s, e) = app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, track.id)
+                        listOfNotNull(s) to e
                     } else {
-                        app.innerTube.getAudioStreamWithError(track.id, appearance.audioQuality.maxBitrateBps)
+                        app.innerTube.getAudioStreamCandidates(
+                            videoId = track.id,
+                            maxBitrateBps = appearance.audioQuality.maxBitrateBps,
+                            preferOpus = appearance.preferOpus
+                        )
                     }
                 }
-            } else null
+                // Abort if the user already tapped another song while resolving
+                if (_uiState.value.currentTrack?.id != track.id) return@launch
 
-            val streamUri = localFile ?: resolvedStream?.first?.url
-            val streamMime = resolvedStream?.first?.mimeType
-
-            if (streamUri == null) {
-                _uiState.update {
-                    it.copy(
-                        isBuffering = false,
-                        statusBanner = "Stream error: ${resolvedStream?.second ?: "unavailable"}"
-                    )
+                if (candidates.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isBuffering = false,
+                            statusBanner = "Stream error: ${err ?: "unavailable"}"
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            val controller = mediaController
-            if (controller == null) {
-                _uiState.update {
-                    it.copy(
-                        isBuffering = false,
-                        statusBanner = "Audio service is still starting — tap the song again."
-                    )
-                }
-                return@launch
-            }
-
-            controller.apply {
-                setMediaItem(track.toMediaItem(streamUri, streamMime))
-                prepare()
-                play()
+                activeCandidates = candidates
+                activeCandidateIndex = 0
+                startStreamPlayback(track, candidates.first(), resumePositionMs = 0L, bypassCache = false)
             }
 
             if (broadcast) {
@@ -735,6 +823,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(openPlaylist = null) }
     }
 
+    fun openTrackCollection(title: String, tracks: List<Track>) {
+        playlistObserveJob?.cancel()
+        _uiState.update {
+            it.copy(
+                openPlaylist = PlaylistDetailState(
+                    title = title,
+                    tracks = tracks,
+                    isLoading = false
+                )
+            )
+        }
+    }
+
     fun syncYouTubeLibrary() {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingLibrary = true, statusBanner = "Syncing YouTube Music library...") }
@@ -844,7 +945,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSkipSilence(enabled: Boolean) {
         app.appearancePrefs.setSkipSilence(enabled)
-        ActivePlayerHolder.exoPlayer?.skipSilenceEnabled = enabled
+        ActivePlayerHolder.exoPlayer?.skipSilenceEnabled =
+            enabled && !app.appearancePrefs.state.value.safePlaybackMode
+    }
+
+    fun setSafePlaybackMode(enabled: Boolean) {
+        app.appearancePrefs.setSafePlaybackMode(enabled)
+        StreamHeaderRegistry.safePlaybackMode = enabled
+        ActivePlayerHolder.exoPlayer?.skipSilenceEnabled =
+            if (enabled) false else app.appearancePrefs.state.value.skipSilence
+        showBanner(if (enabled) "Safe Playback Mode ON (direct stream)" else "Safe Playback Mode OFF (cache enabled)")
+    }
+
+    fun setPreferOpus(enabled: Boolean) {
+        app.appearancePrefs.setPreferOpus(enabled)
+        showBanner(if (enabled) "Preferring Opus / WebM audio" else "Preferring M4A / AAC audio")
     }
 
     fun setPlaybackSpeed(speed: Float) {

@@ -208,6 +208,8 @@ data class AppearanceState(
     val dynamicAlbumColors: Boolean = true,
     val playerStyle: PlayerStyle = PlayerStyle.CLASSIC,
     val showExtraSeekBar: Boolean = false,
+    val safePlaybackMode: Boolean = false,
+    val preferOpus: Boolean = false,
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val autoPlayRadio: Boolean = true,
     val skipSilence: Boolean = false,
@@ -235,6 +237,8 @@ class AppearancePreferences(context: Context) {
                 PlayerStyle.valueOf(prefs.getString(KEY_PLAYER_STYLE, PlayerStyle.CLASSIC.name) ?: PlayerStyle.CLASSIC.name)
             }.getOrDefault(PlayerStyle.CLASSIC),
             showExtraSeekBar = prefs.getBoolean(KEY_EXTRA_SEEK_BAR, false),
+            safePlaybackMode = prefs.getBoolean(KEY_SAFE_PLAYBACK, false),
+            preferOpus = prefs.getBoolean(KEY_PREFER_OPUS, false),
             audioQuality = runCatching {
                 AudioQuality.valueOf(prefs.getString(KEY_QUALITY, AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name)
             }.getOrDefault(AudioQuality.HIGH),
@@ -270,6 +274,16 @@ class AppearancePreferences(context: Context) {
     fun setShowExtraSeekBar(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_EXTRA_SEEK_BAR, enabled).apply()
         _state.value = _state.value.copy(showExtraSeekBar = enabled)
+    }
+
+    fun setSafePlaybackMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SAFE_PLAYBACK, enabled).apply()
+        _state.value = _state.value.copy(safePlaybackMode = enabled)
+    }
+
+    fun setPreferOpus(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PREFER_OPUS, enabled).apply()
+        _state.value = _state.value.copy(preferOpus = enabled)
     }
 
     fun setDynamicAlbumColors(enabled: Boolean) {
@@ -313,6 +327,8 @@ class AppearancePreferences(context: Context) {
         private const val KEY_LIQUID_WATER = "liquid_water_enabled"
         private const val KEY_PLAYER_STYLE = "player_style"
         private const val KEY_EXTRA_SEEK_BAR = "show_extra_seek_bar"
+        private const val KEY_SAFE_PLAYBACK = "safe_playback_mode"
+        private const val KEY_PREFER_OPUS = "prefer_opus"
         private const val KEY_DYNAMIC_COLORS = "dynamic_album_colors"
         private const val KEY_QUALITY = "audio_quality"
         private const val KEY_AUTO_RADIO = "auto_play_radio"

@@ -87,6 +87,8 @@ fun SettingsScreen(
     onSelectSleepTimer: (Int?) -> Unit,
     onToggleAutoPlayRadio: (Boolean) -> Unit,
     onToggleSkipSilence: (Boolean) -> Unit,
+    onToggleSafePlayback: (Boolean) -> Unit,
+    onTogglePreferOpus: (Boolean) -> Unit,
     onClearCache: () -> Unit,
     onUnmuteTrack: (String) -> Unit,
     onClearMutedTracks: () -> Unit,
@@ -282,6 +284,24 @@ fun SettingsScreen(
                 subtitle = "Trim quiet gaps in audio playback",
                 checked = appearance.skipSilence,
                 onCheckedChange = onToggleSkipSilence
+            )
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.VerifiedUser,
+                title = "Safe Playback Mode",
+                subtitle = if (appearance.safePlaybackMode) "Direct stream (bypasses disk cache)" else "Use audio cache & auto-fallback",
+                checked = appearance.safePlaybackMode,
+                onCheckedChange = onToggleSafePlayback
+            )
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.GraphicEq,
+                title = "Prefer Opus Audio",
+                subtitle = if (appearance.preferOpus) "Using Opus / WebM first (M4A fallback)" else "Using M4A / AAC first (Opus fallback)",
+                checked = appearance.preferOpus,
+                onCheckedChange = onTogglePreferOpus
             )
         }
         item {
@@ -577,7 +597,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.3.1", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.3.2", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

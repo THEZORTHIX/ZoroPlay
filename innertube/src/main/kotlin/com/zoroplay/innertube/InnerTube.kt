@@ -302,15 +302,38 @@ class InnerTube(
 
     suspend fun getAudioStreamWithError(
         videoId: String,
-        maxBitrateBps: Int = Int.MAX_VALUE
+        maxBitrateBps: Int = Int.MAX_VALUE,
+        preferOpus: Boolean = false
     ): Pair<AudioStream?, String?> {
-        // 1) Primary: NewPipeExtractor (anonymous first, retries with cookie if needed)
-        val (newPipeStream, newPipeErr) = NewPipeStreamResolver.resolveAudio(videoId, cookie, maxBitrateBps)
-        if (newPipeStream != null) {
-            return newPipeStream to null
+        val (candidates, err) = getAudioStreamCandidates(videoId, maxBitrateBps, preferOpus)
+        return candidates.firstOrNull() to err
+    }
+
+    /**
+     * Resolves a ranked list of audio stream candidates across NewPipeExtractor and direct InnerTube
+     * profiles so ExoPlayer can automatically fall back if a stream fails at runtime.
+     */
+    suspend fun getAudioStreamCandidates(
+        videoId: String,
+        maxBitrateBps: Int = Int.MAX_VALUE,
+        preferOpus: Boolean = false
+    ): Pair<List<AudioStream>, String?> {
+        val collected = mutableListOf<AudioStream>()
+
+        // 1) Primary: NewPipeExtractor (progressive HTTP streams, anonymous first + cookie retry)
+        val (newPipeStreams, newPipeErr) = NewPipeStreamResolver.resolveAudioCandidates(
+            videoId = videoId,
+            authCookie = cookie,
+            maxBitrateBps = maxBitrateBps,
+            preferOpus = preferOpus
+        )
+        collected.addAll(newPipeStreams)
+
+        if (collected.isNotEmpty()) {
+            return collected.distinctBy { it.url } to null
         }
 
-        // 2) Fallback: Do NOT silently return 1MB-capped streams without reporting NewPipe's error
+        // 2) Fallback: Direct InnerTube profiles + Rhino decipherer
         val hasAuth = !cookie.isNullOrBlank() && authorizationProvider?.invoke("https://music.youtube.com") != null
         val profiles = buildList {
             if (hasAuth) {
@@ -364,7 +387,7 @@ class InnerTube(
                 continue
             }
 
-            val audioCandidates = adaptive
+            val rankedJson = adaptive
                 .mapNotNull { it as? JsonObject }
                 .filter { obj ->
                     val mime = obj["mimeType"]?.jsonPrimitive?.content.orEmpty()
@@ -373,35 +396,32 @@ class InnerTube(
                         ?: obj["cipher"]?.jsonPrimitive?.content
                     mime.startsWith("audio/") && (!url.isNullOrBlank() || !cipher.isNullOrBlank())
                 }
-
-            val bestAudio = audioCandidates
                 .sortedWith(
                     compareByDescending<JsonObject> {
                         val itag = it["itag"]?.jsonPrimitive?.intOrNull
                         itag == 140 || itag == 251
                     }.thenByDescending {
-                        it["mimeType"]?.jsonPrimitive?.content.orEmpty().startsWith("audio/mp4")
+                        val br = it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+                        br <= maxBitrateBps
+                    }.thenByDescending {
+                        val mime = it["mimeType"]?.jsonPrimitive?.content.orEmpty()
+                        if (preferOpus) mime.contains("opus") || mime.startsWith("audio/webm")
+                        else mime.startsWith("audio/mp4")
                     }.thenByDescending {
                         it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
                     }
                 )
-                .firstOrNull()
 
-            if (bestAudio != null) {
-                val directUrl = bestAudio["url"]?.jsonPrimitive?.content
-                val cipher = bestAudio["signatureCipher"]?.jsonPrimitive?.content
-                    ?: bestAudio["cipher"]?.jsonPrimitive?.content
+            for (candidate in rankedJson.take(3)) {
+                val directUrl = candidate["url"]?.jsonPrimitive?.content
+                val cipher = candidate["signatureCipher"]?.jsonPrimitive?.content
+                    ?: candidate["cipher"]?.jsonPrimitive?.content
 
                 val resolvedUrl = when {
                     !directUrl.isNullOrBlank() -> decipherer.transformNParam(directUrl)
                     !cipher.isNullOrBlank() -> decipherer.decipherSignatureCipher(cipher)
                     else -> null
-                }
-
-                if (resolvedUrl.isNullOrBlank()) {
-                    lastError = "${profile.clientName}: failed to decipher audio URL"
-                    continue
-                }
+                } ?: continue
 
                 val finalUrl = if (activePoToken != null && !resolvedUrl.contains("pot=")) {
                     val sep = if (resolvedUrl.contains("?")) "&" else "?"
@@ -409,17 +429,22 @@ class InnerTube(
                 } else {
                     resolvedUrl
                 }
-                return AudioStream(
-                    url = finalUrl,
-                    mimeType = bestAudio["mimeType"]!!.jsonPrimitive.content,
-                    bitrate = bestAudio["bitrate"]?.jsonPrimitive?.intOrNull ?: 128_000,
-                    approxDurationMs = bestAudio["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    userAgent = profile.userAgent
-                ) to null
+                collected.add(
+                    AudioStream(
+                        url = finalUrl,
+                        mimeType = candidate["mimeType"]!!.jsonPrimitive.content,
+                        bitrate = candidate["bitrate"]?.jsonPrimitive?.intOrNull ?: 128_000,
+                        approxDurationMs = candidate["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        userAgent = profile.userAgent
+                    )
+                )
             }
-            lastError = "${profile.clientName}: no direct audio URLs"
+            if (collected.isNotEmpty()) {
+                return collected.distinctBy { it.url } to null
+            }
+            lastError = "${profile.clientName}: no decipherable audio URLs"
         }
-        return null to (lastError ?: "Unknown playback error")
+        return emptyList<AudioStream>() to (lastError ?: "Unknown playback error")
     }
 
     private fun extractRenderers(
