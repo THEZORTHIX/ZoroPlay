@@ -19,6 +19,9 @@ import java.util.concurrent.TimeUnit
 private const val NEWPIPE_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
+// Consent cookie prevents EU/regional consent walls from blocking anonymous playback
+private const val ANON_CONSENT_COOKIE = "CONSENT=YES+cb.20250101-01-p0.en+FX+999; SOCS=CAI"
+
 /**
  * OkHttp-backed Downloader implementation for TeamNewPipe/NewPipeExtractor.
  */
@@ -44,6 +47,7 @@ class OkHttpNewPipeDownloader(
                 request.dataToSend()?.toRequestBody()
             )
             .header("User-Agent", NEWPIPE_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
 
         for ((name, values) in request.headers()) {
             builder.removeHeader(name)
@@ -52,9 +56,14 @@ class OkHttpNewPipeDownloader(
             }
         }
 
-        // Attach signed-in YouTube cookie only when explicitly set
-        cookie?.takeIf { it.isNotBlank() && request.url().contains("youtube.com") }?.let {
-            builder.header("Cookie", it)
+        if (request.url().contains("youtube.com")) {
+            val activeCookie = cookie?.takeIf { it.isNotBlank() }
+            if (activeCookie != null) {
+                builder.header("Cookie", activeCookie)
+            } else {
+                // Keep anonymous playback clean & free of regional consent blocks
+                builder.header("Cookie", ANON_CONSENT_COOKIE)
+            }
         }
 
         client.newCall(builder.build()).execute().use { response ->
@@ -75,8 +84,11 @@ class OkHttpNewPipeDownloader(
 
 /**
  * Actively maintained on-device YouTube audio stream resolver via NewPipeExtractor.
- * Returns a ranked list of progressive HTTP audio streams so playback can seamlessly
- * fall back across codecs/bitrates if any stream fails at runtime.
+ * Handles both anonymous (logged-out) and authenticated users reliably with:
+ * - Consent bypass cookie for logged-out users
+ * - Progressive HTTP audio ranking (M4A/AAC or Opus)
+ * - Progressive muxed video-stream fallback (e.g. itag 18 MP4) if audio-only is empty
+ * - Automatic cookie retry only when anonymous fails (e.g. age-restricted songs)
  */
 object NewPipeStreamResolver {
     private val downloader = OkHttpNewPipeDownloader()
@@ -88,7 +100,7 @@ object NewPipeStreamResolver {
         if (initialized) return
         synchronized(this) {
             if (!initialized) {
-                NewPipe.init(downloader, Localization.DEFAULT)
+                NewPipe.init(downloader, Localization("en", "US"))
                 initialized = true
             }
         }
@@ -115,11 +127,22 @@ object NewPipeStreamResolver {
         preferOpus: Boolean = false
     ): Pair<List<AudioStream>, String?> {
         ensureInit()
-        // Try anonymous first (avoids cookie-triggered 403/1MB caps)
+
+        // 1) Clean anonymous extraction (with consent cookie) — best for logged-out & most tracks
         val anon = runNewPipeCandidates(videoId, useCookie = null, maxBitrateBps = maxBitrateBps, preferOpus = preferOpus)
         if (anon.first.isNotEmpty()) return anon
 
-        // Retry with signed-in cookie only if anonymous failed (e.g. age-restricted tracks)
+        // 2) Retry once with default locale in case a song is region-locked differently
+        val reinitAlt = runCatching {
+            NewPipe.setupLocalization(Localization.DEFAULT)
+        }
+        if (reinitAlt.isSuccess) {
+            val altAnon = runNewPipeCandidates(videoId, useCookie = null, maxBitrateBps = maxBitrateBps, preferOpus = preferOpus)
+            runCatching { NewPipe.setupLocalization(Localization("en", "US")) }
+            if (altAnon.first.isNotEmpty()) return altAnon
+        }
+
+        // 3) Retry with signed-in cookie only if available (age-restricted / member tracks)
         if (!authCookie.isNullOrBlank()) {
             return runNewPipeCandidates(videoId, useCookie = authCookie, maxBitrateBps = maxBitrateBps, preferOpus = preferOpus)
         }
@@ -137,8 +160,7 @@ object NewPipeStreamResolver {
             val watchUrl = "https://www.youtube.com/watch?v=$videoId"
             val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
 
-            // Only accept real progressive HTTP URLs (reject DASH/HLS manifests that trigger runtime checks)
-            val usable = info.audioStreams
+            val progressiveAudio = info.audioStreams
                 .filter { stream ->
                     val url = stream.content
                     !url.isNullOrBlank() &&
@@ -146,19 +168,10 @@ object NewPipeStreamResolver {
                         stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
                 }
 
-            val nonDescriptive = usable.filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }
-                .ifEmpty { usable }
+            val nonDescriptive = progressiveAudio.filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }
+                .ifEmpty { progressiveAudio }
 
-            if (nonDescriptive.isEmpty()) {
-                return emptyList<AudioStream>() to "NewPipe: no progressive audio streams found"
-            }
-
-            // Rank candidates:
-            // 1) Original audio track first
-            // 2) Within user's bitrate cap first
-            // 3) Preferred codec (M4A/AAC default, or Opus/WebM if toggled)
-            // 4) Highest bitrate
-            val ranked = nonDescriptive
+            val rankedAudio = nonDescriptive
                 .sortedWith(
                     compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
                         it.audioTrackType == AudioTrackType.ORIGINAL || it.audioTrackType == null
@@ -190,9 +203,33 @@ object NewPipeStreamResolver {
                         userAgent = NEWPIPE_USER_AGENT
                     )
                 }
-                .distinctBy { it.url }
 
-            ranked to null
+            // Emergency fallback for anonymous users: progressive muxed MP4 stream (e.g. itag 18)
+            // ExoPlayer smoothly decodes only its audio track when no Video surface is attached.
+            val muxedFallback = info.videoStreams
+                .filter { vs ->
+                    val url = vs.content
+                    !vs.isVideoOnly &&
+                        !url.isNullOrBlank() &&
+                        (url.startsWith("https://") || url.startsWith("http://")) &&
+                        vs.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+                }
+                .map { vs ->
+                    AudioStream(
+                        url = vs.content,
+                        mimeType = vs.format?.mimeType ?: "video/mp4",
+                        bitrate = 128_000,
+                        approxDurationMs = info.duration * 1000L,
+                        userAgent = NEWPIPE_USER_AGENT
+                    )
+                }
+
+            val combined = (rankedAudio + muxedFallback).distinctBy { it.url }
+            if (combined.isEmpty()) {
+                return emptyList<AudioStream>() to "NewPipe: no playable progressive streams found"
+            }
+
+            combined to null
         }.getOrElse { err ->
             emptyList<AudioStream>() to "NewPipe: ${err.message ?: err::class.simpleName}"
         }

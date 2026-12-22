@@ -22,6 +22,10 @@ import com.zoroplay.app.data.db.PlaylistTrackCrossRef
 import com.zoroplay.app.data.db.TrackEntity
 import com.zoroplay.app.data.listen.RoomConnectionState
 import com.zoroplay.app.data.lyrics.LyricsPayload
+import com.zoroplay.app.data.update.ApkUpdateInstaller
+import com.zoroplay.app.data.update.AppUpdateChecker
+import com.zoroplay.app.data.update.UpdateCheckResult
+import com.zoroplay.app.data.update.UpdateInfo
 import com.zoroplay.app.player.ActivePlayerHolder
 import com.zoroplay.app.player.AudioCacheHolder
 import com.zoroplay.app.player.PlaybackService
@@ -118,6 +122,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
     private var sleepTimerJob: kotlinx.coroutines.Job? = null
 
+    private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
+    val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateStatusText = MutableStateFlow("ZoroPlay v${AppUpdateChecker.CURRENT_VERSION} · Tap to check GitHub")
+    val updateStatusText: StateFlow<String> = _updateStatusText.asStateFlow()
+
+    private val _isDownloadingUpdate = MutableStateFlow(false)
+    val isDownloadingUpdate: StateFlow<Boolean> = _isDownloadingUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow(0f)
+    val updateDownloadProgress: StateFlow<Float> = _updateDownloadProgress.asStateFlow()
+
+    private val _downloadedUpdateApk = MutableStateFlow<java.io.File?>(null)
+    val downloadedUpdateApk: StateFlow<java.io.File?> = _downloadedUpdateApk.asStateFlow()
+
+    private val _updateDownloadError = MutableStateFlow<String?>(null)
+    val updateDownloadError: StateFlow<String?> = _updateDownloadError.asStateFlow()
+
     private var mediaController: MediaController? = null
     private var playJob: kotlinx.coroutines.Job? = null
     private var activeCandidates: List<AudioStream> = emptyList()
@@ -130,6 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadHome()
         startProgressTicker()
         observeListenTogether()
+        checkForUpdates(manual = false)
     }
 
     private fun connectMediaController() {
@@ -877,6 +903,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiquidGlassEnabled(enabled: Boolean) {
         app.appearancePrefs.setLiquidGlassEnabled(enabled)
+    }
+
+    fun setGlassOpacity(opacity: Float) {
+        app.appearancePrefs.setGlassOpacity(opacity)
+    }
+
+    fun setPlayerGlassEnabled(enabled: Boolean) {
+        app.appearancePrefs.setPlayerGlassEnabled(enabled)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            _updateStatusText.value = "Checking GitHub for updates..."
+            val result = withContext(Dispatchers.IO) {
+                app.updateChecker.checkForUpdate()
+            }
+            _isCheckingUpdate.value = false
+            when (result) {
+                is UpdateCheckResult.Available -> {
+                    _updateStatusText.value = "Update available: ${result.info.latestVersion} (tap to view)"
+                    _downloadedUpdateApk.value = null
+                    _updateDownloadError.value = null
+                    _updateDownloadProgress.value = 0f
+                    _availableUpdate.value = result.info
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateStatusText.value = "You're up to date (v${result.currentVersion})"
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateStatusText.value = if (manual) "Couldn't check: ${result.message}"
+                    else "ZoroPlay v${AppUpdateChecker.CURRENT_VERSION} · Tap to check GitHub"
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val info = _availableUpdate.value ?: return
+        if (_isDownloadingUpdate.value) return
+        viewModelScope.launch {
+            _isDownloadingUpdate.value = true
+            _updateDownloadError.value = null
+            _updateDownloadProgress.value = 0f
+            val res = ApkUpdateInstaller.downloadApk(app, info.downloadUrl) { p ->
+                _updateDownloadProgress.value = p
+            }
+            _isDownloadingUpdate.value = false
+            res.onSuccess { file ->
+                _downloadedUpdateApk.value = file
+                ApkUpdateInstaller.launchInstaller(app, file)
+            }.onFailure { err ->
+                _updateDownloadError.value = err.message ?: "Download failed"
+            }
+        }
+    }
+
+    fun installUpdateApk(file: java.io.File) {
+        ApkUpdateInstaller.launchInstaller(app, file)
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
+    }
+
+    fun setPlayerGesturesEnabled(enabled: Boolean) {
+        app.appearancePrefs.setPlayerGesturesEnabled(enabled)
+    }
+
+    fun playNext(track: Track) {
+        val currentBefore = _uiState.value.currentTrack
+        if (currentBefore == null) {
+            playTrack(track, newQueue = listOf(track))
+            return
+        }
+        if (track.id == currentBefore.id) return
+        _uiState.update { state ->
+            val current = state.currentTrack ?: return@update state
+            val cleaned = state.queue.filterNot { it.id == track.id }.toMutableList()
+            val curIdx = cleaned.indexOfFirst { it.id == current.id }
+            val insertAt = if (curIdx >= 0) curIdx + 1 else cleaned.size
+            cleaned.add(insertAt, track)
+            state.copy(queue = cleaned)
+        }
+        showBanner("Playing next: ${track.title}")
+    }
+
+    fun removeFromQueue(trackId: String) {
+        _uiState.update { state ->
+            if (state.currentTrack?.id == trackId) return@update state
+            state.copy(queue = state.queue.filterNot { it.id == trackId })
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        _uiState.update { state ->
+            val list = state.queue.toMutableList()
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return@update state
+            }
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            state.copy(queue = list)
+        }
     }
 
     fun setLiquidWaterEnabled(enabled: Boolean) {

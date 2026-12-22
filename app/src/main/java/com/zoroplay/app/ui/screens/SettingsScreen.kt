@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WaterDrop
 import android.content.Intent
@@ -49,6 +51,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -75,12 +79,17 @@ fun SettingsScreen(
     cacheSizeBytes: Long,
     sleepTimerMinutesLeft: Int?,
     mutedTracks: List<MutedTrack>,
+    updateStatusText: String,
+    isCheckingUpdate: Boolean,
     onBack: () -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
+    onGlassOpacityChange: (Float) -> Unit,
+    onTogglePlayerGlass: (Boolean) -> Unit,
     onToggleLiquidWater: (Boolean) -> Unit,
     onToggleDynamicColors: (Boolean) -> Unit,
     onSelectPlayerStyle: (PlayerStyle) -> Unit,
     onToggleExtraSeekBar: (Boolean) -> Unit,
+    onTogglePlayerGestures: (Boolean) -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectAudioQuality: (AudioQuality) -> Unit,
     onSelectPlaybackSpeed: (Float) -> Unit,
@@ -94,6 +103,7 @@ fun SettingsScreen(
     onClearMutedTracks: () -> Unit,
     onTogglePythonResolver: (Boolean) -> Unit,
     onResolverUrlChange: (String) -> Unit,
+    onCheckUpdates: () -> Unit,
     onAccountClick: () -> Unit
 ) {
     val active = LocalZoroTheme.current
@@ -133,6 +143,57 @@ fun SettingsScreen(
                 checked = appearance.liquidGlassEnabled,
                 onCheckedChange = onToggleLiquidGlass
             )
+        }
+        if (appearance.liquidGlassEnabled) {
+            item {
+                LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Tune, null, tint = active.accent)
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text("Glass Translucency", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                                    Text("Clear ↔ Frosted opacity", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+                                }
+                            }
+                            Text(
+                                "${(appearance.glassOpacity * 100).toInt()}%",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = active.accent
+                            )
+                        }
+                        Slider(
+                            value = appearance.glassOpacity,
+                            onValueChange = onGlassOpacityChange,
+                            valueRange = 0.15f..1.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = active.accent,
+                                activeTrackColor = active.accent,
+                                inactiveTrackColor = active.glassTintLight
+                            )
+                        )
+                    }
+                }
+            }
+            item {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Style,
+                    title = "Player Glass Effect",
+                    subtitle = if (appearance.playerGlassEnabled) "Translucent glass inside Now Playing" else "Solid clean player controls",
+                    checked = appearance.playerGlassEnabled,
+                    onCheckedChange = onTogglePlayerGlass
+                )
+            }
         }
         item {
             SettingsToggleRow(
@@ -198,6 +259,15 @@ fun SettingsScreen(
                     onCheckedChange = onToggleExtraSeekBar
                 )
             }
+        }
+        item {
+            SettingsToggleRow(
+                icon = Icons.Rounded.Tune,
+                title = "Player Gestures",
+                subtitle = if (appearance.playerGesturesEnabled) "Swipe disc to skip & swipe queue to remove" else "Disabled — use buttons instead",
+                checked = appearance.playerGesturesEnabled,
+                onCheckedChange = onTogglePlayerGestures
+            )
         }
         item {
             SettingsToggleRow(
@@ -587,6 +657,27 @@ fun SettingsScreen(
             }
         }
         item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp), onClick = onCheckUpdates) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, null, tint = active.accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isCheckingUpdate) "Checking for Updates..." else "Check for Updates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = active.textPrimary
+                        )
+                        Text(updateStatusText, style = MaterialTheme.typography.labelSmall, color = if (updateStatusText.startsWith("Update available")) active.accent else active.textSecondary)
+                    }
+                }
+            }
+        }
+        item {
             LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
                 Row(
                     modifier = Modifier
@@ -597,7 +688,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.3.2", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.4.1", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

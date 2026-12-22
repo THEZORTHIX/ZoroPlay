@@ -6,6 +6,7 @@ import com.zoroplay.app.data.auth.AuthManager
 import com.zoroplay.app.data.db.ZoroPlayDatabase
 import com.zoroplay.app.data.listen.ListenTogetherClient
 import com.zoroplay.app.data.lyrics.LrcLibClient
+import com.zoroplay.app.data.update.AppUpdateChecker
 import com.zoroplay.app.player.OfflineDownloadManager
 import com.zoroplay.app.player.StreamHeaderRegistry
 import com.zoroplay.app.ui.theme.AppearancePreferences
@@ -31,6 +32,8 @@ class ZoroPlayApp : Application() {
     lateinit var downloads: OfflineDownloadManager
         private set
     lateinit var listenClient: ListenTogetherClient
+        private set
+    lateinit var updateChecker: AppUpdateChecker
         private set
 
     override fun onCreate() {
@@ -63,5 +66,6 @@ class ZoroPlayApp : Application() {
             dao = database.musicDao()
         )
         listenClient = ListenTogetherClient()
+        updateChecker = AppUpdateChecker()
     }
 }

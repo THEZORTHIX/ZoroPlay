@@ -204,10 +204,13 @@ enum class PlayerStyle(val label: String, val subtitle: String) {
 data class AppearanceState(
     val themeId: String = ZoroThemes.Midnight.id,
     val liquidGlassEnabled: Boolean = true,
+    val glassOpacity: Float = 0.55f,
+    val playerGlassEnabled: Boolean = true,
     val liquidWaterEnabled: Boolean = false,
     val dynamicAlbumColors: Boolean = true,
     val playerStyle: PlayerStyle = PlayerStyle.CLASSIC,
     val showExtraSeekBar: Boolean = false,
+    val playerGesturesEnabled: Boolean = true,
     val safePlaybackMode: Boolean = false,
     val preferOpus: Boolean = false,
     val audioQuality: AudioQuality = AudioQuality.HIGH,
@@ -222,6 +225,7 @@ data class AppearanceState(
 
 val LocalZoroTheme = compositionLocalOf { ZoroThemes.Midnight }
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
+val LocalGlassOpacity = compositionLocalOf { 0.55f }
 val LocalLiquidWaterEnabled = compositionLocalOf { false }
 
 class AppearancePreferences(context: Context) {
@@ -231,12 +235,15 @@ class AppearancePreferences(context: Context) {
         AppearanceState(
             themeId = prefs.getString(KEY_THEME, ZoroThemes.Midnight.id) ?: ZoroThemes.Midnight.id,
             liquidGlassEnabled = prefs.getBoolean(KEY_GLASS, true),
+            glassOpacity = prefs.getFloat(KEY_GLASS_OPACITY, 0.55f).coerceIn(0.15f, 1.0f),
+            playerGlassEnabled = prefs.getBoolean(KEY_PLAYER_GLASS, true),
             liquidWaterEnabled = prefs.getBoolean(KEY_LIQUID_WATER, false),
             dynamicAlbumColors = prefs.getBoolean(KEY_DYNAMIC_COLORS, true),
             playerStyle = runCatching {
                 PlayerStyle.valueOf(prefs.getString(KEY_PLAYER_STYLE, PlayerStyle.CLASSIC.name) ?: PlayerStyle.CLASSIC.name)
             }.getOrDefault(PlayerStyle.CLASSIC),
             showExtraSeekBar = prefs.getBoolean(KEY_EXTRA_SEEK_BAR, false),
+            playerGesturesEnabled = prefs.getBoolean(KEY_PLAYER_GESTURES, true),
             safePlaybackMode = prefs.getBoolean(KEY_SAFE_PLAYBACK, false),
             preferOpus = prefs.getBoolean(KEY_PREFER_OPUS, false),
             audioQuality = runCatching {
@@ -261,6 +268,17 @@ class AppearancePreferences(context: Context) {
         _state.value = _state.value.copy(liquidGlassEnabled = enabled)
     }
 
+    fun setGlassOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.15f, 1.0f)
+        prefs.edit().putFloat(KEY_GLASS_OPACITY, clamped).apply()
+        _state.value = _state.value.copy(glassOpacity = clamped)
+    }
+
+    fun setPlayerGlassEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PLAYER_GLASS, enabled).apply()
+        _state.value = _state.value.copy(playerGlassEnabled = enabled)
+    }
+
     fun setLiquidWaterEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_LIQUID_WATER, enabled).apply()
         _state.value = _state.value.copy(liquidWaterEnabled = enabled)
@@ -274,6 +292,11 @@ class AppearancePreferences(context: Context) {
     fun setShowExtraSeekBar(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_EXTRA_SEEK_BAR, enabled).apply()
         _state.value = _state.value.copy(showExtraSeekBar = enabled)
+    }
+
+    fun setPlayerGesturesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PLAYER_GESTURES, enabled).apply()
+        _state.value = _state.value.copy(playerGesturesEnabled = enabled)
     }
 
     fun setSafePlaybackMode(enabled: Boolean) {
@@ -324,9 +347,12 @@ class AppearancePreferences(context: Context) {
     companion object {
         private const val KEY_THEME = "theme_id"
         private const val KEY_GLASS = "liquid_glass_enabled"
+        private const val KEY_GLASS_OPACITY = "glass_opacity"
+        private const val KEY_PLAYER_GLASS = "player_glass_enabled"
         private const val KEY_LIQUID_WATER = "liquid_water_enabled"
         private const val KEY_PLAYER_STYLE = "player_style"
         private const val KEY_EXTRA_SEEK_BAR = "show_extra_seek_bar"
+        private const val KEY_PLAYER_GESTURES = "player_gestures_enabled"
         private const val KEY_SAFE_PLAYBACK = "safe_playback_mode"
         private const val KEY_PREFER_OPUS = "prefer_opus"
         private const val KEY_DYNAMIC_COLORS = "dynamic_album_colors"

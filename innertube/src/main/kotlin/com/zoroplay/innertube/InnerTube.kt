@@ -313,12 +313,30 @@ class InnerTube(
      * Resolves a ranked list of audio stream candidates across NewPipeExtractor and direct InnerTube
      * profiles so ExoPlayer can automatically fall back if a stream fails at runtime.
      */
+    suspend fun ensureVisitorData() {
+        if (!visitorData.isNullOrBlank()) return
+        runCatching {
+            postRaw(
+                endpoint = "browse",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("browseId", "FEmusic_home")
+                }
+            )
+        }
+    }
+
     suspend fun getAudioStreamCandidates(
         videoId: String,
         maxBitrateBps: Int = Int.MAX_VALUE,
         preferOpus: Boolean = false
     ): Pair<List<AudioStream>, String?> {
         val collected = mutableListOf<AudioStream>()
+
+        // Bootstrap visitorData anonymously if missing (helps logged-out users avoid bot blocks)
+        if (cookie.isNullOrBlank() && visitorData.isNullOrBlank()) {
+            ensureVisitorData()
+        }
 
         // 1) Primary: NewPipeExtractor (progressive HTTP streams, anonymous first + cookie retry)
         val (newPipeStreams, newPipeErr) = NewPipeStreamResolver.resolveAudioCandidates(

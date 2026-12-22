@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.zoroplay.app.ui.theme.LocalGlassOpacity
 import com.zoroplay.app.ui.theme.LocalLiquidGlassEnabled
 import com.zoroplay.app.ui.theme.LocalLiquidWaterEnabled
 import com.zoroplay.app.ui.theme.LocalZoroTheme
@@ -162,6 +163,7 @@ fun LiquidGlassSurface(
 ) {
     val preset = LocalZoroTheme.current
     val glassEnabled = LocalLiquidGlassEnabled.current
+    val glassOpacity = LocalGlassOpacity.current
     val waterEnabled = LocalLiquidWaterEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -188,19 +190,36 @@ fun LiquidGlassSurface(
     }
 
     val effectiveTint = tint ?: preset.glassTintMedium
+    // Map slider [0.15 .. 1.0] into a crisp visual alpha scale so 15% feels super glassy/translucent
+    // and 100% feels rich frosted/nearly opaque across all dark & light themes.
+    val opacityScale = glassOpacity.coerceIn(0.15f, 1.0f)
 
     val backgroundModifier = if (glassEnabled) {
+        val topFill = if (elevated) {
+            preset.glassTintLight.copy(alpha = (preset.glassTintLight.alpha * (0.45f + opacityScale * 1.15f)).coerceIn(0.06f, 0.96f))
+        } else {
+            effectiveTint.copy(alpha = (effectiveTint.alpha * (0.42f + opacityScale * 1.18f)).coerceIn(0.05f, 0.94f))
+        }
+        val bottomAlphaBase = if (elevated) {
+            if (preset.isDark) 0.72f else 0.86f
+        } else {
+            if (preset.isDark) 0.48f else 0.62f
+        }
+        val bottomFill = preset.glassTintDark.copy(
+            alpha = (bottomAlphaBase * opacityScale).coerceIn(0.06f, 0.95f)
+        )
         val fillBrush = Brush.linearGradient(
-            colors = if (elevated) {
-                listOf(preset.glassTintLight, preset.glassTintDark.copy(alpha = if (preset.isDark) 0.64f else 0.78f))
-            } else {
-                listOf(effectiveTint, preset.glassTintDark.copy(alpha = if (preset.isDark) 0.38f else 0.52f))
-            },
+            colors = listOf(topFill, bottomFill),
             start = Offset.Zero,
             end = Offset(0f, 600f)
         )
+        val borderBoost = (0.55f + opacityScale * 0.55f).coerceIn(0.4f, 1.0f)
         val borderBrush = Brush.linearGradient(
-            colors = listOf(preset.glassBorderTop, preset.glassBorderBottom, preset.glassBorderTop.copy(alpha = 0.18f)),
+            colors = listOf(
+                preset.glassBorderTop.copy(alpha = (preset.glassBorderTop.alpha * borderBoost).coerceIn(0.1f, 0.95f)),
+                preset.glassBorderBottom.copy(alpha = (preset.glassBorderBottom.alpha * borderBoost).coerceIn(0.05f, 0.6f)),
+                preset.glassBorderTop.copy(alpha = (0.18f * borderBoost).coerceIn(0.05f, 0.5f))
+            ),
             start = Offset.Zero,
             end = Offset(400f, 400f)
         )

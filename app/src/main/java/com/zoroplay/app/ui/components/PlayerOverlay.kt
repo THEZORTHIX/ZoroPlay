@@ -39,11 +39,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -55,14 +57,19 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -97,6 +104,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.zoroplay.app.ui.MainUiState
 import com.zoroplay.app.ui.RepeatMode as ZoroRepeatMode
+import com.zoroplay.app.ui.theme.LocalLiquidGlassEnabled
 import com.zoroplay.app.ui.theme.LocalZoroTheme
 import com.zoroplay.app.ui.theme.PlayerStyle
 import com.zoroplay.app.ui.theme.ZoroAccentWarm
@@ -208,10 +216,13 @@ fun FloatingMiniPlayer(
 
 private enum class PlayerTab { ART, LYRICS, QUEUE }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpandedPlayerOverlay(
     state: MainUiState,
     playerStyle: PlayerStyle,
+    playerGlassEnabled: Boolean,
+    playerGesturesEnabled: Boolean,
     showExtraSeekBar: Boolean,
     isLiked: Boolean,
     onCollapse: () -> Unit,
@@ -224,10 +235,14 @@ fun ExpandedPlayerOverlay(
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onDontRecommend: (Track) -> Unit,
+    onRemoveFromQueue: (String) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
     onSelectQueueTrack: (Track) -> Unit
 ) {
     val track = state.currentTrack ?: return
     val theme = LocalZoroTheme.current
+    val appGlass = LocalLiquidGlassEnabled.current
+    val view = LocalView.current
     var activeTab by remember { mutableStateOf(PlayerTab.ART) }
 
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -255,12 +270,13 @@ fun ExpandedPlayerOverlay(
     // For Disc Arc, let the inner disc own vertical swipes (prev/next song) while header & bottom collapse
     val useFullSwipeCollapse = activeTab == PlayerTab.ART && playerStyle == PlayerStyle.CLASSIC
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .offset { IntOffset(0, animatedOffsetY.roundToInt()) }
-            .then(if (useFullSwipeCollapse) swipeDownModifier else Modifier)
-    ) {
+    CompositionLocalProvider(LocalLiquidGlassEnabled provides (appGlass && playerGlassEnabled)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset { IntOffset(0, animatedOffsetY.roundToInt()) }
+                .then(if (useFullSwipeCollapse) swipeDownModifier else Modifier)
+        ) {
         LiquidAmbientBackdrop(
             primaryColor = state.ambientPrimary,
             secondaryColor = state.ambientSecondary
@@ -336,6 +352,7 @@ fun ExpandedPlayerOverlay(
                                 PlayerStyle.DISC_ARC -> DiscArcArtworkView(
                                     track = track,
                                     state = state,
+                                    gesturesEnabled = playerGesturesEnabled,
                                     onSeek = onSeek,
                                     onNext = onNext,
                                     onPrev = onPrev
@@ -355,16 +372,104 @@ fun ExpandedPlayerOverlay(
                                     modifier = Modifier.fillMaxSize(),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    itemsIndexed(state.queue) { _, item ->
-                                        GlassTrackRow(
-                                            track = item,
-                                            isActive = item.id == track.id,
-                                            isLiked = false,
-                                            onClick = { onSelectQueueTrack(item) },
-                                            onLike = { onLike(item) },
-                                            onDownload = { onDownload(item) },
-                                            onDontRecommend = { onDontRecommend(item) }
+                                    itemsIndexed(
+                                        items = state.queue,
+                                        key = { idx, item -> "${item.id}_$idx" }
+                                    ) { idx, item ->
+                                        val isCurrent = item.id == track.id
+                                        val dismissState = rememberSwipeToDismissBoxState(
+                                            confirmValueChange = { value ->
+                                                if (!isCurrent && value == SwipeToDismissBoxValue.EndToStart) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    onRemoveFromQueue(item.id)
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
                                         )
+                                        SwipeToDismissBox(
+                                            state = dismissState,
+                                            enableDismissFromStartToEnd = false,
+                                            enableDismissFromEndToStart = playerGesturesEnabled && !isCurrent,
+                                            backgroundContent = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .background(ZoroAccentWarm.copy(alpha = 0.25f))
+                                                        .padding(horizontal = 20.dp),
+                                                    contentAlignment = Alignment.CenterEnd
+                                                ) {
+                                                    Icon(Icons.Rounded.DeleteOutline, "Remove from queue", tint = ZoroAccentWarm)
+                                                }
+                                            }
+                                        ) {
+                                            LiquidGlassSurface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(18.dp),
+                                                tint = if (isCurrent) theme.accent.copy(alpha = 0.22f) else theme.glassTintMedium,
+                                                onClick = { onSelectQueueTrack(item) }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(44.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(theme.glassTintMedium),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        ArtworkImage(track = item, tint = theme.accent)
+                                                    }
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = item.title,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            color = if (isCurrent) theme.accent else theme.textPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = item.artist,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = theme.textSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (idx > 0) {
+                                                        IconButton(
+                                                            onClick = { onMoveQueueItem(idx, idx - 1) },
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Icon(Icons.Rounded.KeyboardArrowUp, "Move up", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
+                                                        }
+                                                    }
+                                                    if (idx < state.queue.lastIndex) {
+                                                        IconButton(
+                                                            onClick = { onMoveQueueItem(idx, idx + 1) },
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Icon(Icons.Rounded.KeyboardArrowDown, "Move down", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
+                                                        }
+                                                    }
+                                                    if (!playerGesturesEnabled && !isCurrent) {
+                                                        IconButton(
+                                                            onClick = { onRemoveFromQueue(item.id) },
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Icon(Icons.Rounded.DeleteOutline, "Remove", tint = ZoroAccentWarm, modifier = Modifier.size(18.dp))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -619,6 +724,7 @@ fun ExpandedPlayerOverlay(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -645,6 +751,7 @@ private fun ClassicArtworkView(track: Track) {
 private fun DiscArcArtworkView(
     track: Track,
     state: MainUiState,
+    gesturesEnabled: Boolean,
     onSeek: (Long) -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit
@@ -831,40 +938,46 @@ private fun DiscArcArtworkView(
                     .scale(animatedDiscScale)
                     .clip(CircleShape)
                     .border(2.dp, theme.glassBorderTop, CircleShape)
-                    .pointerInput(track.id) {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                discDragY = 0f
-                                crossedThreshold = false
-                            },
-                            onDragEnd = {
-                                if (discDragY < -thresholdPx) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    onNext()
-                                } else if (discDragY > thresholdPx) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    onPrev()
-                                }
-                                discDragY = 0f
-                                crossedThreshold = false
-                            },
-                            onDragCancel = {
-                                discDragY = 0f
-                                crossedThreshold = false
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                discDragY = (discDragY + dragAmount).coerceIn(-180f, 180f)
-                                val nowCrossed = abs(discDragY) >= thresholdPx
-                                if (nowCrossed && !crossedThreshold) {
-                                    crossedThreshold = true
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                } else if (!nowCrossed && crossedThreshold) {
-                                    crossedThreshold = false
-                                }
+                    .then(
+                        if (gesturesEnabled) {
+                            Modifier.pointerInput(track.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        discDragY = 0f
+                                        crossedThreshold = false
+                                    },
+                                    onDragEnd = {
+                                        if (discDragY < -thresholdPx) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                            onNext()
+                                        } else if (discDragY > thresholdPx) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                            onPrev()
+                                        }
+                                        discDragY = 0f
+                                        crossedThreshold = false
+                                    },
+                                    onDragCancel = {
+                                        discDragY = 0f
+                                        crossedThreshold = false
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        discDragY = (discDragY + dragAmount).coerceIn(-180f, 180f)
+                                        val nowCrossed = abs(discDragY) >= thresholdPx
+                                        if (nowCrossed && !crossedThreshold) {
+                                            crossedThreshold = true
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        } else if (!nowCrossed && crossedThreshold) {
+                                            crossedThreshold = false
+                                        }
+                                    }
+                                )
                             }
-                        )
-                    }
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Box(
                     modifier = Modifier

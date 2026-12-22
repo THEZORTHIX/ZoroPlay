@@ -157,6 +157,7 @@ fun HomeScreen(
     onOpenTrending: (List<Track>) -> Unit,
     onVibeSearch: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -376,6 +377,7 @@ fun HomeScreen(
                     onClick = { onPlayTrack(track, trendingList) },
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
+                    onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     onDontRecommend = { onDontRecommend(track) }
                 )
@@ -528,6 +530,7 @@ fun SearchScreen(
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
@@ -762,6 +765,7 @@ fun SearchScreen(
                         onClick = { onPlayTrack(track, state.searchTracks) },
                         onLike = { onLike(track) },
                         onDownload = { onDownload(track) },
+                        onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) }
                     )
                 }
@@ -795,6 +799,7 @@ fun LibraryScreen(
     onOpenRemotePlaylist: (AlbumSummary) -> Unit,
     onDeleteDownload: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit
@@ -1020,6 +1025,7 @@ fun LibraryScreen(
                     onClick = { onPlayTrack(track, dlTracks) },
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
+                    onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     onDelete = { onDeleteDownload(track.id) }
                 )
@@ -1037,6 +1043,7 @@ fun LibraryScreen(
                     onClick = { onPlayTrack(track, lkTracks) },
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
+                    onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) }
                 )
             }
@@ -1065,6 +1072,7 @@ fun LibraryScreen(
                         onClick = { onPlayTrack(track, rcTracks) },
                         onLike = { onLike(track) },
                         onDownload = { onDownload(track) },
+                        onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) }
                     )
                 }
@@ -1127,6 +1135,7 @@ fun PlaylistDetailScreen(
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -1211,6 +1220,7 @@ fun PlaylistDetailScreen(
                     onClick = { onPlayTrack(track, detail.tracks) },
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
+                    onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = if (detail.localId == null) ({ onAddToPlaylist(track) }) else null,
                     onDelete = if (detail.localId != null) ({ onRemoveFromLocal(track.id) }) else null
                 )

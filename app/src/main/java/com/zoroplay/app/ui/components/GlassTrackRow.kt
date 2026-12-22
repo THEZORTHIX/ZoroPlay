@@ -18,12 +18,20 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,11 +52,14 @@ fun GlassTrackRow(
     onLike: () -> Unit,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
+    onPlayNext: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onDontRecommend: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val theme = LocalZoroTheme.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
     LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -84,7 +95,7 @@ fun GlassTrackRow(
                 }
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -106,27 +117,7 @@ fun GlassTrackRow(
                 )
             }
 
-            if (onDontRecommend != null) {
-                IconButton(onClick = onDontRecommend, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Block,
-                        contentDescription = "Don't recommend",
-                        tint = theme.textMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            if (onAddToPlaylist != null) {
-                IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = "Add to playlist",
-                        tint = theme.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            IconButton(onClick = onLike, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onLike, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "Like",
@@ -134,23 +125,69 @@ fun GlassTrackRow(
                     modifier = Modifier.size(20.dp)
                 )
             }
-            if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Remove",
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options",
                         tint = theme.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-            } else {
-                IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Download offline",
-                        tint = theme.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(theme.solidCard)
+                ) {
+                    if (onPlayNext != null) {
+                        DropdownMenuItem(
+                            text = { Text("Play next", color = theme.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, tint = theme.accent) },
+                            onClick = {
+                                menuExpanded = false
+                                onPlayNext()
+                            }
+                        )
+                    }
+                    if (onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist", color = theme.textPrimary) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = theme.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Download offline", color = theme.textPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Download, null, tint = theme.textPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            onDownload()
+                        }
                     )
+                    if (onDontRecommend != null) {
+                        DropdownMenuItem(
+                            text = { Text("Don't recommend", color = theme.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Block, null, tint = theme.textSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onDontRecommend()
+                            }
+                        )
+                    }
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("Remove", color = ZoroAccentWarm) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = ZoroAccentWarm) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }

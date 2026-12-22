@@ -1,5 +1,7 @@
 package com.zoroplay.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zoroplay.app.ui.MainViewModel
@@ -60,6 +63,7 @@ import com.zoroplay.app.ui.components.LiquidAmbientBackdrop
 import com.zoroplay.app.ui.components.LiquidGlassSurface
 import com.zoroplay.app.ui.components.LiquidPillNavBar
 import com.zoroplay.app.ui.components.NavTabItem
+import com.zoroplay.app.ui.components.UpdateAvailableDialog
 import com.zoroplay.app.ui.screens.HomeScreen
 import com.zoroplay.app.ui.screens.LibraryScreen
 import com.zoroplay.app.ui.screens.ListenTogetherScreen
@@ -86,6 +90,7 @@ class MainActivity : ComponentActivity() {
             ZoroPlayTheme(
                 preset = appearance.preset,
                 liquidGlassEnabled = appearance.liquidGlassEnabled,
+                glassOpacity = appearance.glassOpacity,
                 liquidWaterEnabled = appearance.liquidWaterEnabled
             ) {
                 ZoroPlayRoot()
@@ -108,6 +113,14 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
     val mutedTracks by vm.mutedTracks.collectAsState()
+    val availableUpdate by vm.availableUpdate.collectAsState()
+    val isCheckingUpdate by vm.isCheckingUpdate.collectAsState()
+    val updateStatusText by vm.updateStatusText.collectAsState()
+    val isDownloadingUpdate by vm.isDownloadingUpdate.collectAsState()
+    val updateDownloadProgress by vm.updateDownloadProgress.collectAsState()
+    val downloadedUpdateApk by vm.downloadedUpdateApk.collectAsState()
+    val updateDownloadError by vm.updateDownloadError.collectAsState()
+    val context = LocalContext.current
     val activeTheme = LocalZoroTheme.current
 
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
@@ -145,12 +158,17 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 cacheSizeBytes = cacheSizeBytes,
                 sleepTimerMinutesLeft = sleepTimerMinutesLeft,
                 mutedTracks = mutedTracks,
+                updateStatusText = updateStatusText,
+                isCheckingUpdate = isCheckingUpdate,
                 onBack = { showSettingsScreen = false },
                 onToggleLiquidGlass = vm::setLiquidGlassEnabled,
+                onGlassOpacityChange = vm::setGlassOpacity,
+                onTogglePlayerGlass = vm::setPlayerGlassEnabled,
                 onToggleLiquidWater = vm::setLiquidWaterEnabled,
                 onToggleDynamicColors = vm::setDynamicAlbumColors,
                 onSelectPlayerStyle = vm::setPlayerStyle,
                 onToggleExtraSeekBar = vm::setShowExtraSeekBar,
+                onTogglePlayerGestures = vm::setPlayerGesturesEnabled,
                 onSelectTheme = vm::setThemePreset,
                 onSelectAudioQuality = vm::setAudioQuality,
                 onSelectPlaybackSpeed = vm::setPlaybackSpeed,
@@ -164,6 +182,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onClearMutedTracks = vm::clearMutedTracks,
                 onTogglePythonResolver = vm::setUsePythonResolver,
                 onResolverUrlChange = vm::setResolverUrl,
+                onCheckUpdates = { vm.checkForUpdates(manual = true) },
                 onAccountClick = { showLoginDialog = true }
             )
 
@@ -184,6 +203,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     openPlaylist.tracks.firstOrNull()?.let { vm.playTrack(it, openPlaylist.tracks) }
                 },
                 onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                onPlayNext = vm::playNext,
                 onLike = vm::toggleLike,
                 onDownload = vm::downloadTrack,
                 onAddToPlaylist = { trackToAddToPlaylist = it },
@@ -229,6 +249,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                                 currentTab = AppTab.SEARCH
                             },
                             onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                            onPlayNext = vm::playNext,
                             onLike = vm::toggleLike,
                             onDownload = vm::downloadTrack,
                             onAddToPlaylist = { trackToAddToPlaylist = it },
@@ -249,6 +270,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                             onRemoveHistory = vm::removeSearchHistoryItem,
                             onClearHistory = vm::clearSearchHistory,
                             onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
+                            onPlayNext = vm::playNext,
                             onOpenAlbum = vm::openRemotePlaylist,
                             onLike = vm::toggleLike,
                             onDownload = vm::downloadTrack,
@@ -271,6 +293,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                             onOpenRemotePlaylist = vm::openRemotePlaylist,
                             onDeleteDownload = vm::deleteOfflineDownload,
                             onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                            onPlayNext = vm::playNext,
                             onLike = vm::toggleLike,
                             onDownload = vm::downloadTrack,
                             onAddToPlaylist = { trackToAddToPlaylist = it }
@@ -330,6 +353,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 ExpandedPlayerOverlay(
                     state = state,
                     playerStyle = appearance.playerStyle,
+                    playerGlassEnabled = appearance.playerGlassEnabled,
+                    playerGesturesEnabled = appearance.playerGesturesEnabled,
                     showExtraSeekBar = appearance.showExtraSeekBar,
                     isLiked = state.currentTrack?.id?.let { likedIds.contains(it) } == true,
                     onCollapse = { isPlayerExpanded = false },
@@ -342,6 +367,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     onLike = vm::toggleLike,
                     onDownload = vm::downloadTrack,
                     onDontRecommend = { trackToMute = it },
+                    onRemoveFromQueue = vm::removeFromQueue,
+                    onMoveQueueItem = vm::moveQueueItem,
                     onSelectQueueTrack = { vm.playTrack(it) }
                 )
             }
@@ -371,6 +398,23 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 track = track,
                 onSelectDuration = { days -> vm.muteTrack(track, days) },
                 onDismiss = { trackToMute = null }
+            )
+        }
+        availableUpdate?.let { info ->
+            UpdateAvailableDialog(
+                info = info,
+                isDownloading = isDownloadingUpdate,
+                downloadProgress = updateDownloadProgress,
+                downloadedApk = downloadedUpdateApk,
+                downloadError = updateDownloadError,
+                onStartDownload = vm::startUpdateDownload,
+                onInstallApk = vm::installUpdateApk,
+                onOpenInBrowser = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
+                    }
+                },
+                onDismiss = vm::dismissUpdateDialog
             )
         }
     }
