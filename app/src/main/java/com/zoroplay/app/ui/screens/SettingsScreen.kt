@@ -722,7 +722,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.5.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.6.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

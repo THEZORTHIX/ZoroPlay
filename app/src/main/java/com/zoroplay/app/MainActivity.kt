@@ -114,6 +114,10 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
     val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
     val sleepEndOfSong by vm.sleepEndOfSong.collectAsState()
+    val karaokeVocalReduction by vm.karaokeVocalReduction.collectAsState()
+    val karaokePitchSemitones by vm.karaokePitchSemitones.collectAsState()
+    val isFindingKaraokeTrack by vm.isFindingKaraokeTrack.collectAsState()
+    val karaokeOriginalTrack by vm.karaokeOriginalTrack.collectAsState()
     val isImportingPlaylist by vm.isImportingPlaylist.collectAsState()
     val importPlaylistError by vm.importPlaylistError.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
@@ -397,6 +401,10 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     playbackSpeed = appearance.playbackSpeed,
                     sleepTimerMinutesLeft = sleepTimerMinutesLeft,
                     sleepEndOfSong = sleepEndOfSong,
+                    karaokeVocalReduction = karaokeVocalReduction,
+                    karaokePitchSemitones = karaokePitchSemitones,
+                    isFindingKaraokeTrack = isFindingKaraokeTrack,
+                    isKaraokeInstrumentalActive = karaokeOriginalTrack != null,
                     onCollapse = { isPlayerExpanded = false },
                     onTogglePlay = vm::togglePlayPause,
                     onSeek = vm::seekTo,
@@ -413,6 +421,10 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     onSelectPlaybackSpeed = vm::setPlaybackSpeed,
                     onSelectSleepTimer = vm::setSleepTimer,
                     onToggleSleepEndOfSong = { vm.setSleepEndOfSong(!sleepEndOfSong) },
+                    onKaraokeVocalReductionChange = vm::setKaraokeVocalReduction,
+                    onKaraokePitchChange = vm::setKaraokePitchSemitones,
+                    onFindKaraokeVersion = vm::findAndPlayKaraokeVersion,
+                    onRestoreOriginalFromKaraoke = vm::restoreOriginalFromKaraoke,
                     onOpenArtist = { artistName ->
                         isPlayerExpanded = false
                         vm.openArtistByName(artistName)

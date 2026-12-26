@@ -12,6 +12,7 @@ import java.net.URL
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -28,9 +29,11 @@ import com.zoroplay.app.data.update.UpdateCheckResult
 import com.zoroplay.app.data.update.UpdateInfo
 import com.zoroplay.app.player.ActivePlayerHolder
 import com.zoroplay.app.player.AudioCacheHolder
+import com.zoroplay.app.player.KaraokeAudioProcessorHolder
 import com.zoroplay.app.player.PlaybackService
 import com.zoroplay.app.player.StreamHeaderRegistry
 import com.zoroplay.app.player.toMediaItem
+import kotlin.math.pow
 import com.zoroplay.innertube.models.AudioStream
 import com.zoroplay.app.ui.theme.AppearanceState
 import com.zoroplay.app.ui.theme.AudioQuality
@@ -145,6 +148,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _importPlaylistError = MutableStateFlow<String?>(null)
     val importPlaylistError: StateFlow<String?> = _importPlaylistError.asStateFlow()
 
+    private val _karaokeVocalReduction = MutableStateFlow(0f)
+    val karaokeVocalReduction: StateFlow<Float> = _karaokeVocalReduction.asStateFlow()
+
+    private val _karaokePitchSemitones = MutableStateFlow(0)
+    val karaokePitchSemitones: StateFlow<Int> = _karaokePitchSemitones.asStateFlow()
+
+    private val _isFindingKaraokeTrack = MutableStateFlow(false)
+    val isFindingKaraokeTrack: StateFlow<Boolean> = _isFindingKaraokeTrack.asStateFlow()
+
+    private val _karaokeOriginalTrack = MutableStateFlow<Track?>(null)
+    val karaokeOriginalTrack: StateFlow<Track?> = _karaokeOriginalTrack.asStateFlow()
+
     private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
     val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
 
@@ -190,7 +205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mediaController = controller
                     ActivePlayerHolder.exoPlayer?.skipSilenceEnabled =
                         app.appearancePrefs.state.value.skipSilence && !app.appearancePrefs.state.value.safePlaybackMode
-                    controller.setPlaybackSpeed(app.appearancePrefs.state.value.playbackSpeed)
+                    applyPlaybackParameters(controller)
                     restoreStateFromController(controller)
                     controller.addListener(object : Player.Listener {
                         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -516,6 +531,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeCandidates = emptyList()
         activeCandidateIndex = 0
         didFreshReResolve = false
+        _karaokeOriginalTrack.value = null
 
         playJob = viewModelScope.launch {
             _uiState.update { state ->
@@ -1273,9 +1289,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showBanner(if (enabled) "Preferring Opus / WebM audio" else "Preferring M4A / AAC audio")
     }
 
+    private fun applyPlaybackParameters(controller: MediaController? = mediaController) {
+        val speed = app.appearancePrefs.state.value.playbackSpeed
+        val pitchRatio = 2f.pow(_karaokePitchSemitones.value / 12f)
+        controller?.playbackParameters = PlaybackParameters(speed, pitchRatio)
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         app.appearancePrefs.setPlaybackSpeed(speed)
-        mediaController?.setPlaybackSpeed(speed)
+        applyPlaybackParameters()
+    }
+
+    fun setKaraokeVocalReduction(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        _karaokeVocalReduction.value = clamped
+        KaraokeAudioProcessorHolder.processor.reductionAmount = clamped
+    }
+
+    fun setKaraokePitchSemitones(semitones: Int) {
+        val clamped = semitones.coerceIn(-6, 6)
+        _karaokePitchSemitones.value = clamped
+        applyPlaybackParameters()
+    }
+
+    fun findAndPlayKaraokeVersion() {
+        val current = _karaokeOriginalTrack.value ?: _uiState.value.currentTrack ?: return
+        if (_isFindingKaraokeTrack.value) return
+        viewModelScope.launch {
+            _isFindingKaraokeTrack.value = true
+            val cleanArtist = current.artist.substringBefore(",").substringBefore("&").trim()
+            val query = "${current.title} $cleanArtist karaoke instrumental"
+            val candidate = withContext(Dispatchers.IO) {
+                val res = app.innerTube.search(query, SearchFilter.SONGS)
+                val pool = res.tracks.ifEmpty {
+                    app.innerTube.search("${current.title} karaoke", SearchFilter.ALL).tracks
+                }
+                pool.firstOrNull { t ->
+                    t.id != current.id &&
+                        (t.title.contains("karaoke", true) ||
+                            t.title.contains("instrumental", true) ||
+                            t.title.contains("off vocal", true))
+                } ?: pool.firstOrNull { t -> t.id != current.id }
+            }
+            if (candidate == null) {
+                _isFindingKaraokeTrack.value = false
+                showBanner("No instrumental version found — try the Vocal Reduction slider!")
+                return@launch
+            }
+            val appearance = app.appearancePrefs.state.value
+            val (streams, err) = withContext(Dispatchers.IO) {
+                if (appearance.usePythonResolver) {
+                    val (s, e) = app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, candidate.id)
+                    listOfNotNull(s) to e
+                } else {
+                    app.innerTube.getAudioStreamCandidates(
+                        videoId = candidate.id,
+                        maxBitrateBps = appearance.audioQuality.maxBitrateBps,
+                        preferOpus = appearance.preferOpus
+                    )
+                }
+            }
+            _isFindingKaraokeTrack.value = false
+            if (streams.isEmpty()) {
+                showBanner("Could not play instrumental: ${err ?: "unavailable"}")
+                return@launch
+            }
+            // Keep original song title, artwork, and synced lyrics visible!
+            _karaokeOriginalTrack.value = current
+            activeCandidates = streams
+            activeCandidateIndex = 0
+            didFreshReResolve = false
+            failedTrackId = current.id
+            // Turn DSP suppressor off since we switched to a real instrumental track
+            setKaraokeVocalReduction(0f)
+            startStreamPlayback(current, streams.first(), resumePositionMs = 0L, bypassCache = true)
+            showBanner("Switched to: ${candidate.title}")
+        }
+    }
+
+    fun restoreOriginalFromKaraoke() {
+        val original = _karaokeOriginalTrack.value ?: return
+        _karaokeOriginalTrack.value = null
+        playTrack(original)
     }
 
     fun setSleepTimer(minutes: Int?) {

@@ -50,10 +50,14 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
@@ -222,7 +226,7 @@ fun FloatingMiniPlayer(
     }
 }
 
-private enum class PlayerTab { ART, LYRICS, QUEUE }
+private enum class PlayerTab { ART, LYRICS, KARAOKE, QUEUE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -236,6 +240,10 @@ fun ExpandedPlayerOverlay(
     playbackSpeed: Float = 1f,
     sleepTimerMinutesLeft: Int? = null,
     sleepEndOfSong: Boolean = false,
+    karaokeVocalReduction: Float = 0f,
+    karaokePitchSemitones: Int = 0,
+    isFindingKaraokeTrack: Boolean = false,
+    isKaraokeInstrumentalActive: Boolean = false,
     onCollapse: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -252,6 +260,10 @@ fun ExpandedPlayerOverlay(
     onSelectPlaybackSpeed: (Float) -> Unit = {},
     onSelectSleepTimer: (Int?) -> Unit = {},
     onToggleSleepEndOfSong: () -> Unit = {},
+    onKaraokeVocalReductionChange: (Float) -> Unit = {},
+    onKaraokePitchChange: (Int) -> Unit = {},
+    onFindKaraokeVersion: () -> Unit = {},
+    onRestoreOriginalFromKaraoke: () -> Unit = {},
     onOpenArtist: (String) -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
@@ -556,6 +568,19 @@ fun ExpandedPlayerOverlay(
                             }
 
                             PlayerTab.LYRICS -> SyncedLyricsView(state = state, onSeek = onSeek)
+
+                            PlayerTab.KARAOKE -> KaraokeModeView(
+                                state = state,
+                                vocalReduction = karaokeVocalReduction,
+                                pitchSemitones = karaokePitchSemitones,
+                                isFindingInstrumental = isFindingKaraokeTrack,
+                                isInstrumentalActive = isKaraokeInstrumentalActive,
+                                onSeek = onSeek,
+                                onVocalReductionChange = onKaraokeVocalReductionChange,
+                                onPitchChange = onKaraokePitchChange,
+                                onFindInstrumental = onFindKaraokeVersion,
+                                onRestoreOriginal = onRestoreOriginalFromKaraoke
+                            )
 
                             PlayerTab.QUEUE -> {
                                 LazyColumn(
@@ -883,6 +908,25 @@ fun ExpandedPlayerOverlay(
                                     "Lyrics",
                                     tint = if (activeTab == PlayerTab.LYRICS) theme.accent else theme.textSecondary
                                 )
+                            }
+                            val karaokeActive = karaokeVocalReduction > 0.01f || karaokePitchSemitones != 0 || isKaraokeInstrumentalActive
+                            IconButton(onClick = { activeTab = if (activeTab == PlayerTab.KARAOKE) PlayerTab.ART else PlayerTab.KARAOKE }) {
+                                Box {
+                                    Icon(
+                                        Icons.Rounded.Mic,
+                                        "Karaoke Mode",
+                                        tint = if (activeTab == PlayerTab.KARAOKE || karaokeActive) theme.accent else theme.textSecondary
+                                    )
+                                    if (karaokeActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(theme.accent)
+                                        )
+                                    }
+                                }
                             }
                             IconButton(onClick = { activeTab = if (activeTab == PlayerTab.QUEUE) PlayerTab.ART else PlayerTab.QUEUE }) {
                                 Icon(
@@ -1477,6 +1521,215 @@ private fun SyncedLyricsView(
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No lyrics found for this track.", color = theme.textMuted)
+        }
+    }
+}
+
+@Composable
+private fun KaraokeModeView(
+    state: MainUiState,
+    vocalReduction: Float,
+    pitchSemitones: Int,
+    isFindingInstrumental: Boolean,
+    isInstrumentalActive: Boolean,
+    onSeek: (Long) -> Unit,
+    onVocalReductionChange: (Float) -> Unit,
+    onPitchChange: (Int) -> Unit,
+    onFindInstrumental: () -> Unit,
+    onRestoreOriginal: () -> Unit
+) {
+    val theme = LocalZoroTheme.current
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Big glowing stage lyrics
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            theme.accent.copy(alpha = 0.08f),
+                            Color.Transparent,
+                            theme.accent.copy(alpha = 0.12f)
+                        )
+                    )
+                )
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                state.isLoadingLyrics -> CircularProgressIndicator(color = theme.accent)
+                state.lyrics.hasSynced -> {
+                    val lines = state.lyrics.syncedLines
+                    val activeIndex = lines.indexOfLast { it.timestampMs <= state.positionMs }.coerceAtLeast(0)
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(activeIndex) {
+                        listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        itemsIndexed(lines) { index, line ->
+                            val distance = abs(index - activeIndex)
+                            val isActive = distance == 0
+                            val alpha = when (distance) {
+                                0 -> 1f
+                                1 -> 0.58f
+                                else -> 0.28f
+                            }
+                            Text(
+                                text = line.text,
+                                fontSize = if (isActive) 25.sp else 17.sp,
+                                lineHeight = if (isActive) 31.sp else 23.sp,
+                                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = if (isActive) theme.textPrimary else theme.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(alpha)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isActive) theme.accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .clickable { onSeek(line.timestampMs) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                !state.lyrics.plainText.isNullOrBlank() -> {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            Text(
+                                text = state.lyrics.plainText.orEmpty(),
+                                fontSize = 18.sp,
+                                color = theme.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Mic, null, tint = theme.accent, modifier = Modifier.size(34.dp))
+                        Text("No synced lyrics yet — sing along with Vocal Reduction!", color = theme.textSecondary, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        // Karaoke control deck
+        LiquidGlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            tint = theme.glassTintMedium
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.GraphicEq, null, tint = theme.accent, modifier = Modifier.size(18.dp))
+                        Text("Vocal Reduction", style = MaterialTheme.typography.labelLarge, color = theme.textPrimary)
+                    }
+                    Text(
+                        "${(vocalReduction * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (vocalReduction > 0.01f) theme.accent else theme.textSecondary
+                    )
+                }
+                Slider(
+                    value = vocalReduction,
+                    onValueChange = onVocalReductionChange,
+                    valueRange = 0f..1f,
+                    enabled = !isInstrumentalActive,
+                    colors = SliderDefaults.colors(
+                        thumbColor = theme.accent,
+                        activeTrackColor = theme.accent,
+                        inactiveTrackColor = theme.glassTintLight
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(28.dp)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Key / Pitch stepper
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Key", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            tint = theme.glassTintLight,
+                            onClick = { onPitchChange(pitchSemitones - 1) }
+                        ) {
+                            Icon(Icons.Rounded.Remove, "Lower Key", tint = theme.textPrimary, modifier = Modifier.padding(6.dp).size(16.dp))
+                        }
+                        Text(
+                            text = when {
+                                pitchSemitones > 0 -> "+$pitchSemitones st"
+                                pitchSemitones < 0 -> "$pitchSemitones st"
+                                else -> "0 st"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pitchSemitones != 0) theme.accent else theme.textPrimary,
+                            modifier = Modifier
+                                .clickable { onPitchChange(0) }
+                                .padding(horizontal = 4.dp)
+                        )
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            tint = theme.glassTintLight,
+                            onClick = { onPitchChange(pitchSemitones + 1) }
+                        ) {
+                            Icon(Icons.Rounded.Add, "Raise Key", tint = theme.textPrimary, modifier = Modifier.padding(6.dp).size(16.dp))
+                        }
+                    }
+
+                    // 1-tap Instrumental / Original swap
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(50),
+                        tint = if (isInstrumentalActive) theme.accent.copy(alpha = 0.28f) else theme.glassTintLight,
+                        onClick = {
+                            if (!isFindingInstrumental) {
+                                if (isInstrumentalActive) onRestoreOriginal() else onFindInstrumental()
+                            }
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isFindingInstrumental) {
+                                CircularProgressIndicator(color = theme.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                Text("Finding...", style = MaterialTheme.typography.labelSmall, color = theme.textPrimary)
+                            } else if (isInstrumentalActive) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = theme.accent, modifier = Modifier.size(14.dp))
+                                Text("Original Audio", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.accent)
+                            } else {
+                                Icon(Icons.Rounded.Mic, null, tint = theme.accent, modifier = Modifier.size(14.dp))
+                                Text("Instrumental", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
