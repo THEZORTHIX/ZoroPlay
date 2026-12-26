@@ -40,6 +40,7 @@ import com.zoroplay.app.ui.theme.ZoroAccent
 import com.zoroplay.app.ui.theme.ZoroAccentSecondary
 import com.zoroplay.innertube.SearchFilter
 import com.zoroplay.innertube.models.AlbumSummary
+import com.zoroplay.innertube.models.ArtistSummary
 import com.zoroplay.innertube.models.Track
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,9 +55,22 @@ enum class RepeatMode { OFF, ALL, ONE }
 
 data class PlaylistDetailState(
     val title: String,
+    val subtitle: String? = null,
+    val thumbnailUrl: String? = null,
     val localId: Long? = null,
     val remoteBrowseId: String? = null,
+    val isAlbum: Boolean = false,
     val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false
+)
+
+data class ArtistDetailState(
+    val browseId: String? = null,
+    val name: String,
+    val subtitle: String? = null,
+    val thumbnailUrl: String? = null,
+    val topTracks: List<Track> = emptyList(),
+    val albums: List<AlbumSummary> = emptyList(),
     val isLoading: Boolean = false
 )
 
@@ -67,10 +81,12 @@ data class MainUiState(
     val searchFilter: SearchFilter = SearchFilter.ALL,
     val searchTracks: List<Track> = emptyList(),
     val searchAlbums: List<AlbumSummary> = emptyList(),
+    val searchArtists: List<ArtistSummary> = emptyList(),
     val isSearching: Boolean = false,
     val remotePlaylists: List<AlbumSummary> = emptyList(),
     val isSyncingLibrary: Boolean = false,
     val openPlaylist: PlaylistDetailState? = null,
+    val openArtist: ArtistDetailState? = null,
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
     val isPlaying: Boolean = false,
@@ -120,7 +136,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sleepTimerMinutesLeft = MutableStateFlow<Int?>(null)
     val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
+    private val _sleepEndOfSong = MutableStateFlow(false)
+    val sleepEndOfSong: StateFlow<Boolean> = _sleepEndOfSong.asStateFlow()
     private var sleepTimerJob: kotlinx.coroutines.Job? = null
+
+    private val _isImportingPlaylist = MutableStateFlow(false)
+    val isImportingPlaylist: StateFlow<Boolean> = _isImportingPlaylist.asStateFlow()
+    private val _importPlaylistError = MutableStateFlow<String?>(null)
+    val importPlaylistError: StateFlow<String?> = _importPlaylistError.asStateFlow()
 
     private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
     val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
@@ -333,7 +356,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(searchTracks = emptyList(), searchAlbums = emptyList(), isSearching = false) }
+            _uiState.update {
+                it.copy(
+                    searchTracks = emptyList(),
+                    searchAlbums = emptyList(),
+                    searchArtists = emptyList(),
+                    isSearching = false
+                )
+            }
             return
         }
         searchJob = viewModelScope.launch {
@@ -360,13 +390,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.innerTube.search(query, filter)
             }
             if (_uiState.value.searchQuery.trim() == query) {
-                if (result.tracks.isNotEmpty() || result.albums.isNotEmpty()) {
+                if (result.tracks.isNotEmpty() || result.albums.isNotEmpty() || result.artists.isNotEmpty()) {
                     app.searchHistory.add(query)
                 }
                 _uiState.update {
                     it.copy(
                         searchTracks = result.tracks,
                         searchAlbums = result.albums,
+                        searchArtists = result.artists,
                         isSearching = false
                     )
                 }
@@ -658,6 +689,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onTrackEnded() {
+        if (_sleepEndOfSong.value) {
+            _sleepEndOfSong.value = false
+            mediaController?.pause()
+            _uiState.update { it.copy(isPlaying = false) }
+            showBanner("Sleep timer ended — paused after song")
+            return
+        }
         val state = _uiState.value
         val current = state.currentTrack ?: return
         when {
@@ -823,24 +861,166 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openRemotePlaylist(albumOrPlaylist: AlbumSummary) {
         playlistObserveJob?.cancel()
+        val isAlbum = albumOrPlaylist.browseId.startsWith("MPREb_")
         _uiState.update {
             it.copy(
+                openArtist = null,
                 openPlaylist = PlaylistDetailState(
                     title = albumOrPlaylist.title,
+                    subtitle = listOfNotNull(albumOrPlaylist.artist.takeIf { s -> s.isNotBlank() && s != "Unknown Artist" }, albumOrPlaylist.year)
+                        .joinToString(" • ").ifBlank { null },
+                    thumbnailUrl = albumOrPlaylist.thumbnailUrl,
                     remoteBrowseId = albumOrPlaylist.browseId,
+                    isAlbum = isAlbum,
                     isLoading = true
                 )
             )
         }
         viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) {
-                app.innerTube.getPlaylistTracks(albumOrPlaylist.browseId)
+            val detail = withContext(Dispatchers.IO) {
+                app.innerTube.getPlaylistDetailWithTitle(albumOrPlaylist.browseId)
             }
             _uiState.update { state ->
                 val current = state.openPlaylist ?: return@update state
                 if (current.remoteBrowseId != albumOrPlaylist.browseId) state
-                else state.copy(openPlaylist = current.copy(tracks = tracks, isLoading = false))
+                else state.copy(
+                    openPlaylist = current.copy(
+                        title = detail.title.takeIf { t -> t.isNotBlank() && t != "Playlist" } ?: current.title,
+                        subtitle = current.subtitle ?: detail.subtitle,
+                        thumbnailUrl = current.thumbnailUrl ?: detail.thumbnailUrl,
+                        tracks = detail.tracks,
+                        isLoading = false
+                    )
+                )
             }
+        }
+    }
+
+    fun openArtistByBrowseId(artist: ArtistSummary) {
+        playlistObserveJob?.cancel()
+        _uiState.update {
+            it.copy(
+                openPlaylist = null,
+                openArtist = ArtistDetailState(
+                    browseId = artist.browseId,
+                    name = artist.name,
+                    subtitle = artist.subtitle,
+                    thumbnailUrl = artist.thumbnailUrl,
+                    isLoading = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val detail = withContext(Dispatchers.IO) {
+                app.innerTube.getArtistDetail(artist.browseId, isBrowseId = true)
+            }
+            _uiState.update { state ->
+                val current = state.openArtist ?: return@update state
+                if (current.browseId != artist.browseId) state
+                else state.copy(
+                    openArtist = ArtistDetailState(
+                        browseId = detail.browseId,
+                        name = detail.name,
+                        subtitle = detail.subtitle ?: current.subtitle,
+                        thumbnailUrl = detail.thumbnailUrl ?: current.thumbnailUrl,
+                        topTracks = detail.topTracks,
+                        albums = detail.albums,
+                        isLoading = false
+                    )
+                )
+            }
+        }
+    }
+
+    fun openArtistByName(artistName: String) {
+        val clean = artistName.trim()
+        if (clean.isEmpty() || clean.equals("Unknown Artist", ignoreCase = true)) return
+        playlistObserveJob?.cancel()
+        _uiState.update {
+            it.copy(
+                openPlaylist = null,
+                openArtist = ArtistDetailState(
+                    browseId = null,
+                    name = clean.substringBefore(",").substringBefore("&").trim(),
+                    isLoading = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val detail = withContext(Dispatchers.IO) {
+                app.innerTube.getArtistDetail(clean, isBrowseId = false)
+            }
+            _uiState.update { state ->
+                val current = state.openArtist ?: return@update state
+                if (!current.isLoading) state
+                else state.copy(
+                    openArtist = ArtistDetailState(
+                        browseId = detail.browseId,
+                        name = detail.name,
+                        subtitle = detail.subtitle,
+                        thumbnailUrl = detail.thumbnailUrl,
+                        topTracks = detail.topTracks,
+                        albums = detail.albums,
+                        isLoading = false
+                    )
+                )
+            }
+        }
+    }
+
+    fun closeArtistDetail() {
+        _uiState.update { it.copy(openArtist = null) }
+    }
+
+    fun playShuffled(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        _uiState.update { it.copy(shuffleEnabled = true) }
+        playTrack(shuffled.first(), newQueue = shuffled)
+    }
+
+    fun clearImportError() {
+        _importPlaylistError.value = null
+    }
+
+    fun importYouTubePlaylist(urlOrId: String, customName: String?, onDone: (Boolean) -> Unit) {
+        if (_isImportingPlaylist.value) return
+        val trimmed = urlOrId.trim()
+        if (trimmed.isEmpty()) {
+            _importPlaylistError.value = "Paste a YouTube or YT Music playlist link."
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            _isImportingPlaylist.value = true
+            _importPlaylistError.value = null
+            val result = withContext(Dispatchers.IO) {
+                app.innerTube.getPlaylistDetailWithTitle(trimmed)
+            }
+            if (result.tracks.isEmpty()) {
+                _isImportingPlaylist.value = false
+                _importPlaylistError.value = result.error ?: "No tracks found in that playlist."
+                onDone(false)
+                return@launch
+            }
+            val finalName = customName?.trim()?.takeIf { it.isNotBlank() } ?: result.title
+            val playlistId = withContext(Dispatchers.IO) {
+                val id = dao.insertPlaylist(PlaylistEntity(name = finalName))
+                result.tracks.forEachIndexed { idx, track ->
+                    val existing = dao.getTrack(track.id)
+                    if (existing == null) {
+                        dao.upsertTrack(TrackEntity.fromTrack(track))
+                    }
+                    dao.addTrackToPlaylist(
+                        PlaylistTrackCrossRef(playlistId = id, trackId = track.id, position = idx)
+                    )
+                }
+                id
+            }
+            _isImportingPlaylist.value = false
+            showBanner("Imported \"$finalName\" (${result.tracks.size} songs)")
+            openLocalPlaylist(PlaylistEntity(id = playlistId, name = finalName))
+            onDone(true)
         }
     }
 
@@ -1100,6 +1280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSleepTimer(minutes: Int?) {
         sleepTimerJob?.cancel()
+        _sleepEndOfSong.value = false
         if (minutes == null || minutes <= 0) {
             _sleepTimerMinutesLeft.value = null
             showBanner("Sleep timer turned off")
@@ -1117,6 +1298,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaController?.pause()
             showBanner("Sleep timer ended — playback paused")
         }
+    }
+
+    fun setSleepEndOfSong(enabled: Boolean) {
+        sleepTimerJob?.cancel()
+        _sleepTimerMinutesLeft.value = null
+        _sleepEndOfSong.value = enabled
+        showBanner(if (enabled) "Sleep timer: pausing after this song" else "Sleep timer turned off")
     }
 
     fun refreshCacheSize() {

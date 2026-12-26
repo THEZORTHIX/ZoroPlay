@@ -59,11 +59,13 @@ import com.zoroplay.app.ui.components.DoNotRecommendDialog
 import com.zoroplay.app.ui.components.ExpandedPlayerOverlay
 import com.zoroplay.app.ui.components.FloatingMiniPlayer
 import com.zoroplay.app.ui.components.GoogleLoginDialog
+import com.zoroplay.app.ui.components.ImportPlaylistDialog
 import com.zoroplay.app.ui.components.LiquidAmbientBackdrop
 import com.zoroplay.app.ui.components.LiquidGlassSurface
 import com.zoroplay.app.ui.components.LiquidPillNavBar
 import com.zoroplay.app.ui.components.NavTabItem
 import com.zoroplay.app.ui.components.UpdateAvailableDialog
+import com.zoroplay.app.ui.screens.ArtistDetailScreen
 import com.zoroplay.app.ui.screens.HomeScreen
 import com.zoroplay.app.ui.screens.LibraryScreen
 import com.zoroplay.app.ui.screens.ListenTogetherScreen
@@ -111,6 +113,9 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val appearance by vm.appearanceState.collectAsState()
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsState()
     val sleepTimerMinutesLeft by vm.sleepTimerMinutesLeft.collectAsState()
+    val sleepEndOfSong by vm.sleepEndOfSong.collectAsState()
+    val isImportingPlaylist by vm.isImportingPlaylist.collectAsState()
+    val importPlaylistError by vm.importPlaylistError.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
     val mutedTracks by vm.mutedTracks.collectAsState()
     val availableUpdate by vm.availableUpdate.collectAsState()
@@ -128,6 +133,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showListenScreen by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -135,12 +141,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
 
     // Proper Android Back button / gesture navigation
     BackHandler(
-        enabled = isPlayerExpanded || showSettingsScreen || showListenScreen || state.openPlaylist != null || currentTab != AppTab.HOME
+        enabled = isPlayerExpanded || showSettingsScreen || showListenScreen || state.openArtist != null || state.openPlaylist != null || currentTab != AppTab.HOME
     ) {
         when {
             isPlayerExpanded -> isPlayerExpanded = false
             showSettingsScreen -> showSettingsScreen = false
             showListenScreen -> showListenScreen = false
+            state.openArtist != null -> vm.closeArtistDetail()
             state.openPlaylist != null -> vm.closePlaylistDetail()
             currentTab != AppTab.HOME -> currentTab = AppTab.HOME
         }
@@ -151,12 +158,14 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
         secondaryColor = if (state.currentTrack != null) state.ambientSecondary else activeTheme.ambientSecondary
     ) {
         val openPlaylist = state.openPlaylist
+        val openArtist = state.openArtist
         when {
             showSettingsScreen -> SettingsScreen(
                 appearance = appearance,
                 isSignedIn = authSession.isSignedIn,
                 cacheSizeBytes = cacheSizeBytes,
                 sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+                sleepEndOfSong = sleepEndOfSong,
                 mutedTracks = mutedTracks,
                 updateStatusText = updateStatusText,
                 isCheckingUpdate = isCheckingUpdate,
@@ -173,6 +182,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onSelectAudioQuality = vm::setAudioQuality,
                 onSelectPlaybackSpeed = vm::setPlaybackSpeed,
                 onSelectSleepTimer = vm::setSleepTimer,
+                onToggleSleepEndOfSong = { vm.setSleepEndOfSong(!sleepEndOfSong) },
                 onToggleAutoPlayRadio = vm::setAutoPlayRadio,
                 onToggleSkipSilence = vm::setSkipSilence,
                 onToggleSafePlayback = vm::setSafePlaybackMode,
@@ -194,6 +204,23 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onLeave = vm::leaveRoom
             )
 
+            openArtist != null -> ArtistDetailScreen(
+                detail = openArtist,
+                likedIds = likedIds,
+                currentTrackId = state.currentTrack?.id,
+                onBack = vm::closeArtistDetail,
+                onPlayAll = {
+                    openArtist.topTracks.firstOrNull()?.let { vm.playTrack(it, openArtist.topTracks) }
+                },
+                onShufflePlay = { vm.playShuffled(openArtist.topTracks) },
+                onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                onPlayNext = vm::playNext,
+                onOpenAlbum = vm::openRemotePlaylist,
+                onLike = vm::toggleLike,
+                onDownload = vm::downloadTrack,
+                onAddToPlaylist = { trackToAddToPlaylist = it }
+            )
+
             openPlaylist != null -> PlaylistDetailScreen(
                 detail = openPlaylist,
                 likedIds = likedIds,
@@ -202,11 +229,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onPlayAll = {
                     openPlaylist.tracks.firstOrNull()?.let { vm.playTrack(it, openPlaylist.tracks) }
                 },
+                onShufflePlay = { vm.playShuffled(openPlaylist.tracks) },
                 onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
                 onPlayNext = vm::playNext,
                 onLike = vm::toggleLike,
                 onDownload = vm::downloadTrack,
                 onAddToPlaylist = { trackToAddToPlaylist = it },
+                onOpenArtistName = vm::openArtistByName,
                 onRemoveFromLocal = { trackId ->
                     openPlaylist.localId?.let { vm.removeTrackFromPlaylist(it, trackId) }
                 }
@@ -272,6 +301,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                             onPlayTrack = { track, _ -> vm.playTrackWithRadio(track) },
                             onPlayNext = vm::playNext,
                             onOpenAlbum = vm::openRemotePlaylist,
+                            onOpenArtist = vm::openArtistByBrowseId,
+                            onOpenArtistName = vm::openArtistByName,
                             onLike = vm::toggleLike,
                             onDownload = vm::downloadTrack,
                             onAddToPlaylist = { trackToAddToPlaylist = it }
@@ -292,11 +323,16 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                             onDeleteLocalPlaylist = vm::deleteLocalPlaylist,
                             onOpenRemotePlaylist = vm::openRemotePlaylist,
                             onDeleteDownload = vm::deleteOfflineDownload,
+                            onOpenImportPlaylist = {
+                                vm.clearImportError()
+                                showImportDialog = true
+                            },
                             onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
                             onPlayNext = vm::playNext,
                             onLike = vm::toggleLike,
                             onDownload = vm::downloadTrack,
-                            onAddToPlaylist = { trackToAddToPlaylist = it }
+                            onAddToPlaylist = { trackToAddToPlaylist = it },
+                            onOpenArtistName = vm::openArtistByName
                         )
                     }
                 }
@@ -336,6 +372,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 isTabBarActive = !showSettingsScreen && !showListenScreen,
                 onSelect = { idx ->
                     vm.closePlaylistDetail()
+                    vm.closeArtistDetail()
                     showSettingsScreen = false
                     showListenScreen = false
                     currentTab = AppTab.entries[idx]
@@ -357,6 +394,9 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     playerGesturesEnabled = appearance.playerGesturesEnabled,
                     showExtraSeekBar = appearance.showExtraSeekBar,
                     isLiked = state.currentTrack?.id?.let { likedIds.contains(it) } == true,
+                    playbackSpeed = appearance.playbackSpeed,
+                    sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+                    sleepEndOfSong = sleepEndOfSong,
                     onCollapse = { isPlayerExpanded = false },
                     onTogglePlay = vm::togglePlayPause,
                     onSeek = vm::seekTo,
@@ -369,7 +409,14 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     onDontRecommend = { trackToMute = it },
                     onRemoveFromQueue = vm::removeFromQueue,
                     onMoveQueueItem = vm::moveQueueItem,
-                    onSelectQueueTrack = { vm.playTrack(it) }
+                    onSelectQueueTrack = { vm.playTrack(it) },
+                    onSelectPlaybackSpeed = vm::setPlaybackSpeed,
+                    onSelectSleepTimer = vm::setSleepTimer,
+                    onToggleSleepEndOfSong = { vm.setSleepEndOfSong(!sleepEndOfSong) },
+                    onOpenArtist = { artistName ->
+                        isPlayerExpanded = false
+                        vm.openArtistByName(artistName)
+                    }
                 )
             }
         }
@@ -398,6 +445,21 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 track = track,
                 onSelectDuration = { days -> vm.muteTrack(track, days) },
                 onDismiss = { trackToMute = null }
+            )
+        }
+        if (showImportDialog) {
+            ImportPlaylistDialog(
+                isImporting = isImportingPlaylist,
+                errorText = importPlaylistError,
+                onImport = { url, customName ->
+                    vm.importYouTubePlaylist(url, customName) { ok ->
+                        if (ok) showImportDialog = false
+                    }
+                },
+                onDismiss = {
+                    vm.clearImportError()
+                    showImportDialog = false
+                }
             )
         }
         availableUpdate?.let { info ->

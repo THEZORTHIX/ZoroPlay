@@ -1,7 +1,10 @@
 package com.zoroplay.innertube
 
 import com.zoroplay.innertube.models.AlbumSummary
+import com.zoroplay.innertube.models.ArtistDetail
+import com.zoroplay.innertube.models.ArtistSummary
 import com.zoroplay.innertube.models.AudioStream
+import com.zoroplay.innertube.models.PlaylistImportResult
 import com.zoroplay.innertube.models.SearchResult
 import com.zoroplay.innertube.models.Track
 import io.ktor.client.HttpClient
@@ -167,11 +170,13 @@ class InnerTube(
 
         val tracks = mutableListOf<Track>()
         val albums = mutableListOf<AlbumSummary>()
-        extractRenderers(response, tracks, albums)
+        val artists = mutableListOf<ArtistSummary>()
+        extractRenderers(response, tracks, albums, artists)
 
         return SearchResult(
             tracks = tracks.distinctBy { it.id },
-            albums = albums.distinctBy { it.browseId }
+            albums = albums.distinctBy { it.browseId },
+            artists = artists.distinctBy { it.browseId }
         )
     }
 
@@ -241,7 +246,44 @@ class InnerTube(
     /**
      * Pulls tracks inside a YouTube Music playlist or album browseId.
      */
-    suspend fun getPlaylistTracks(browseId: String): List<Track> {
+    suspend fun getPlaylistTracks(browseId: String): List<Track> =
+        getPlaylistDetailWithTitle(browseId).tracks
+
+    /**
+     * Extracts a YouTube/YouTube Music playlist ID from a full URL or raw ID string.
+     */
+    fun extractPlaylistId(rawInput: String): String? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val listParamRegex = Regex("[?&]list=([A-Za-z0-9_-]+)")
+        listParamRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return null
+        }
+        val clean = trimmed.removePrefix("VL")
+        return if (clean.matches(Regex("[A-Za-z0-9_-]{6,}"))) trimmed else null
+    }
+
+    /**
+     * Fetches title, artwork, subtitle, and tracks (including up to 2 continuation pages)
+     * for any public YouTube / YouTube Music playlist or album browseId/URL.
+     */
+    suspend fun getPlaylistDetailWithTitle(rawInputOrBrowseId: String): PlaylistImportResult {
+        val extracted = extractPlaylistId(rawInputOrBrowseId)
+            ?: return PlaylistImportResult(
+                title = "Playlist",
+                error = "Could not find a playlist ID in that link."
+            )
+
+        if (cookie.isNullOrBlank() && visitorData.isNullOrBlank()) {
+            ensureVisitorData()
+        }
+
+        val browseId = when {
+            extracted.startsWith("VL") || extracted.startsWith("MPREb_") || extracted.startsWith("FE") -> extracted
+            else -> "VL$extracted"
+        }
+
         val response = runCatching {
             postRaw(
                 endpoint = "browse",
@@ -250,12 +292,195 @@ class InnerTube(
                     put("browseId", browseId)
                 }
             )
-        }.getOrNull() ?: return emptyList()
+        }.getOrElse { err ->
+            return PlaylistImportResult(
+                title = "Playlist",
+                error = "Network error: ${err.message ?: err::class.simpleName}"
+            )
+        }
 
         val tracks = mutableListOf<Track>()
         val albums = mutableListOf<AlbumSummary>()
         extractRenderers(response, tracks, albums)
-        return tracks.distinctBy { it.id }
+
+        // Follow up to 2 continuation pages for large playlists (>100 songs)
+        var continuationToken = findContinuationToken(response)
+        var pagesFetched = 0
+        while (!continuationToken.isNullOrBlank() && pagesFetched < 2) {
+            val nextResp = runCatching {
+                postRaw(
+                    endpoint = "browse",
+                    profile = InnerTubeClientProfile.WEB_REMIX,
+                    body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                        put("continuation", continuationToken)
+                    }
+                )
+            }.getOrNull() ?: break
+            val beforeCount = tracks.size
+            extractRenderers(nextResp, tracks, albums)
+            if (tracks.size == beforeCount) break
+            continuationToken = findContinuationToken(nextResp)
+            pagesFetched++
+        }
+
+        val (headerTitle, headerSubtitle, headerThumb) = extractBrowseHeader(response)
+        val distinctTracks = tracks.distinctBy { it.id }
+
+        if (distinctTracks.isEmpty()) {
+            return PlaylistImportResult(
+                title = headerTitle ?: "Playlist",
+                subtitle = headerSubtitle,
+                thumbnailUrl = headerThumb,
+                error = "No tracks found. Make sure the playlist is Public or Unlisted."
+            )
+        }
+
+        return PlaylistImportResult(
+            title = headerTitle?.takeIf { it.isNotBlank() } ?: "Imported Playlist",
+            subtitle = headerSubtitle,
+            thumbnailUrl = headerThumb,
+            tracks = distinctTracks
+        )
+    }
+
+    /**
+     * Fetches an artist page by browseId (UC...) or by searching for an artist name.
+     */
+    suspend fun getArtistDetail(browseIdOrName: String, isBrowseId: Boolean): ArtistDetail {
+        if (cookie.isNullOrBlank() && visitorData.isNullOrBlank()) {
+            ensureVisitorData()
+        }
+
+        val cleanArtistName = browseIdOrName
+            .substringBefore(",")
+            .substringBefore("&")
+            .substringBefore("feat.")
+            .substringBefore("ft.")
+            .trim()
+            .ifBlank { browseIdOrName.trim() }
+
+        var targetBrowseId: String? = if (isBrowseId) browseIdOrName else null
+        var fallbackSummary: ArtistSummary? = null
+
+        if (targetBrowseId == null) {
+            val artistSearch = search(cleanArtistName, SearchFilter.ARTISTS)
+            val best = artistSearch.artists.firstOrNull {
+                it.name.equals(cleanArtistName, ignoreCase = true)
+            } ?: artistSearch.artists.firstOrNull()
+            targetBrowseId = best?.browseId
+            fallbackSummary = best
+        }
+
+        if (targetBrowseId != null && targetBrowseId.startsWith("UC")) {
+            val response = runCatching {
+                postRaw(
+                    endpoint = "browse",
+                    profile = InnerTubeClientProfile.WEB_REMIX,
+                    body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                        put("browseId", targetBrowseId)
+                    }
+                )
+            }.getOrNull()
+
+            if (response != null) {
+                val tracks = mutableListOf<Track>()
+                val albums = mutableListOf<AlbumSummary>()
+                extractRenderers(response, tracks, albums)
+                val (headerTitle, headerSub, headerThumb) = extractBrowseHeader(response)
+                val filteredAlbums = albums
+                    .distinctBy { it.browseId }
+                    .filter { it.browseId.startsWith("MPREb_") || it.browseId.startsWith("VL") }
+                if (tracks.isNotEmpty() || filteredAlbums.isNotEmpty()) {
+                    return ArtistDetail(
+                        browseId = targetBrowseId,
+                        name = headerTitle ?: fallbackSummary?.name ?: cleanArtistName,
+                        subtitle = headerSub ?: fallbackSummary?.subtitle,
+                        thumbnailUrl = headerThumb ?: fallbackSummary?.thumbnailUrl,
+                        topTracks = tracks.distinctBy { it.id }.take(25),
+                        albums = filteredAlbums.take(15)
+                    )
+                }
+            }
+        }
+
+        // Graceful fallback if browse returned empty or no UC channel ID matched
+        val allSearch = search(cleanArtistName, SearchFilter.ALL)
+        return ArtistDetail(
+            browseId = targetBrowseId,
+            name = fallbackSummary?.name ?: cleanArtistName,
+            subtitle = fallbackSummary?.subtitle ?: "Artist",
+            thumbnailUrl = fallbackSummary?.thumbnailUrl ?: allSearch.tracks.firstOrNull()?.thumbnailUrl,
+            topTracks = allSearch.tracks.distinctBy { it.id }.take(20),
+            albums = allSearch.albums.distinctBy { it.browseId }.take(12)
+        )
+    }
+
+    private fun extractBrowseHeader(root: JsonObject): Triple<String?, String?, String?> {
+        val header = root["header"]?.jsonObject
+        val candidates = listOfNotNull(
+            header?.get("musicImmersiveHeaderRenderer")?.jsonObject,
+            header?.get("musicDetailHeaderRenderer")?.jsonObject,
+            header?.get("musicResponsiveHeaderRenderer")?.jsonObject,
+            header?.get("musicEditablePlaylistDetailHeaderRenderer")?.jsonObject
+                ?.get("header")?.jsonObject
+                ?.get("musicDetailHeaderRenderer")?.jsonObject,
+            header?.get("musicEditablePlaylistDetailHeaderRenderer")?.jsonObject
+                ?.get("header")?.jsonObject
+                ?.get("musicResponsiveHeaderRenderer")?.jsonObject
+        )
+        for (h in candidates) {
+            val title = h["title"]?.jsonObject?.get("runs")?.jsonArray
+                ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.content.orEmpty() }
+                ?.takeIf { it.isNotBlank() }
+            val subtitleRuns = h["subtitle"]?.jsonObject?.get("runs")?.jsonArray
+                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+                ?.joinToString("")
+                ?.takeIf { it.isNotBlank() }
+            val subCount = h["subscriptionButton"]?.jsonObject
+                ?.get("subscribeButtonRenderer")?.jsonObject
+                ?.get("subscriberCountText")?.jsonObject
+                ?.get("runs")?.jsonArray
+                ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+            val thumb = extractBestThumbnail(h["thumbnail"])
+                ?: extractBestThumbnail(h["foregroundThumbnail"])
+            if (title != null || thumb != null) {
+                return Triple(title, subCount ?: subtitleRuns, thumb)
+            }
+        }
+        val micro = root["microformat"]?.jsonObject?.get("microformatDataRenderer")?.jsonObject
+        val microTitle = micro?.get("title")?.jsonPrimitive?.content
+            ?.removeSuffix(" - YouTube Music")
+            ?.removeSuffix(" - YouTube")
+            ?.takeIf { it.isNotBlank() }
+        val microThumb = micro?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
+            ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+        return Triple(microTitle, null, microThumb)
+    }
+
+    private fun findContinuationToken(node: JsonElement): String? {
+        when (node) {
+            is JsonArray -> {
+                for (child in node) {
+                    findContinuationToken(child)?.let { return it }
+                }
+            }
+            is JsonObject -> {
+                node["nextContinuationData"]?.jsonObject
+                    ?.get("continuation")?.jsonPrimitive?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                node["continuationEndpoint"]?.jsonObject
+                    ?.get("continuationCommand")?.jsonObject
+                    ?.get("token")?.jsonPrimitive?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                for (v in node.values) {
+                    findContinuationToken(v)?.let { return it }
+                }
+            }
+            else -> Unit
+        }
+        return null
     }
 
     private fun extractPlaylistPanelTracks(node: JsonElement, tracks: MutableList<Track>) {
@@ -468,26 +693,52 @@ class InnerTube(
     private fun extractRenderers(
         node: JsonElement,
         tracks: MutableList<Track>,
-        albums: MutableList<AlbumSummary>
+        albums: MutableList<AlbumSummary>,
+        artists: MutableList<ArtistSummary>? = null
     ) {
         when (node) {
-            is JsonArray -> node.forEach { extractRenderers(it, tracks, albums) }
+            is JsonArray -> node.forEach { extractRenderers(it, tracks, albums, artists) }
             is JsonObject -> {
                 node["musicResponsiveListItemRenderer"]?.jsonObject?.let { item ->
-                    parseResponsiveTrack(item)?.let(tracks::add)
+                    val track = parseResponsiveTrack(item)
+                    if (track != null) {
+                        tracks.add(track)
+                    } else if (artists != null) {
+                        parseResponsiveArtist(item)?.let(artists::add)
+                    }
                 }
                 node["musicTwoRowItemRenderer"]?.jsonObject?.let { item ->
                     parseTwoRowItem(item)?.let { parsed ->
                         when (parsed) {
                             is Track -> tracks.add(parsed)
+                            is ArtistSummary -> artists?.add(parsed)
                             is AlbumSummary -> albums.add(parsed)
                         }
                     }
                 }
-                node.values.forEach { extractRenderers(it, tracks, albums) }
+                node.values.forEach { extractRenderers(it, tracks, albums, artists) }
             }
             else -> Unit
         }
+    }
+
+    private fun parseResponsiveArtist(item: JsonObject): ArtistSummary? {
+        val browseId = item["navigationEndpoint"]?.jsonObject
+            ?.get("browseEndpoint")?.jsonObject
+            ?.get("browseId")?.jsonPrimitive?.content
+            ?.takeIf { it.startsWith("UC") }
+            ?: return null
+        val flexColumns = item["flexColumns"]?.jsonArray ?: return null
+        val name = readRuns(flexColumns.getOrNull(0)).firstOrNull() ?: return null
+        val subRuns = readRuns(flexColumns.getOrNull(1))
+        val subtitle = subRuns.joinToString("").takeIf { it.isNotBlank() }
+        val thumb = extractBestThumbnail(item["thumbnail"])
+        return ArtistSummary(
+            browseId = browseId,
+            name = name,
+            subtitle = subtitle,
+            thumbnailUrl = thumb
+        )
     }
 
     private fun parseResponsiveTrack(item: JsonObject): Track? {
@@ -541,6 +792,14 @@ class InnerTube(
         }
         val browseId = nav?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content
         if (browseId != null) {
+            if (browseId.startsWith("UC")) {
+                return ArtistSummary(
+                    browseId = browseId,
+                    name = title,
+                    subtitle = subtitleRuns.joinToString("").takeIf { it.isNotBlank() },
+                    thumbnailUrl = thumb
+                )
+            }
             return AlbumSummary(
                 browseId = browseId,
                 title = title,

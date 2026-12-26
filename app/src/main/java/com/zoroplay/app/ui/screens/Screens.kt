@@ -36,10 +36,13 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +73,7 @@ import coil3.compose.AsyncImage
 import com.zoroplay.app.data.db.PlaylistEntity
 import com.zoroplay.app.data.db.TrackEntity
 import com.zoroplay.app.data.listen.RoomConnectionState
+import com.zoroplay.app.ui.ArtistDetailState
 import com.zoroplay.app.ui.MainUiState
 import com.zoroplay.app.ui.PlaylistDetailState
 import com.zoroplay.app.ui.components.GlassTrackRow
@@ -77,6 +81,7 @@ import com.zoroplay.app.ui.components.LiquidGlassSurface
 import com.zoroplay.app.ui.theme.LocalZoroTheme
 import com.zoroplay.innertube.SearchFilter
 import com.zoroplay.innertube.models.AlbumSummary
+import com.zoroplay.innertube.models.ArtistSummary
 import com.zoroplay.innertube.models.Track
 
 private val HomeMoodPills = listOf(
@@ -532,6 +537,8 @@ fun SearchScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
+    onOpenArtist: (ArtistSummary) -> Unit,
+    onOpenArtistName: (String) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit
@@ -717,11 +724,58 @@ fun SearchScreen(
                 }
             }
 
+            if (state.searchArtists.isNotEmpty() &&
+                (state.searchFilter == SearchFilter.ARTISTS || state.searchFilter == SearchFilter.ALL)
+            ) {
+                item {
+                    SectionHeaderRow(title = "Artists")
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(state.searchArtists.take(10), key = { "art_${it.browseId}" }) { artist ->
+                            Column(
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .clickable { onOpenArtist(artist) },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .clip(CircleShape)
+                                        .background(active.glassTintMedium),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!artist.thumbnailUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = artist.thumbnailUrl,
+                                            contentDescription = artist.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Person, null, tint = active.accent, modifier = Modifier.size(32.dp))
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = artist.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = active.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.searchAlbums.isNotEmpty() &&
                 (state.searchFilter == SearchFilter.ALBUMS || state.searchFilter == SearchFilter.ALL)
             ) {
                 item { SectionHeaderRow(title = "Albums & playlists") }
-                items(state.searchAlbums.take(6), key = { "alb_${it.browseId}" }) { album ->
+                items(state.searchAlbums.take(8), key = { "alb_${it.browseId}" }) { album ->
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(18.dp),
                         onClick = { onOpenAlbum(album) }
@@ -729,10 +783,29 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(active.glassTintMedium),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!album.thumbnailUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = album.thumbnailUrl,
+                                        contentDescription = album.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = active.accent)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     album.title,
@@ -742,14 +815,14 @@ fun SearchScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    album.artist,
+                                    listOfNotNull(album.artist, album.year).joinToString(" • "),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = active.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text("Open", style = MaterialTheme.typography.labelSmall, color = active.accent)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = active.accent)
                         }
                     }
                 }
@@ -766,10 +839,11 @@ fun SearchScreen(
                         onLike = { onLike(track) },
                         onDownload = { onDownload(track) },
                         onPlayNext = { onPlayNext(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        onOpenArtist = { onOpenArtistName(track.artist) }
                     )
                 }
-            } else if (state.searchQuery.isNotBlank() && state.searchAlbums.isEmpty()) {
+            } else if (state.searchQuery.isNotBlank() && state.searchAlbums.isEmpty() && state.searchArtists.isEmpty()) {
                 item {
                     Text("No results found for \"${state.searchQuery}\".", color = active.textMuted)
                 }
@@ -798,11 +872,13 @@ fun LibraryScreen(
     onDeleteLocalPlaylist: (Long) -> Unit,
     onOpenRemotePlaylist: (AlbumSummary) -> Unit,
     onDeleteDownload: (String) -> Unit,
+    onOpenImportPlaylist: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit
+    onAddToPlaylist: (Track) -> Unit,
+    onOpenArtistName: (String) -> Unit = {}
 ) {
     val active = LocalZoroTheme.current
     var newPlaylistName by remember { mutableStateOf("") }
@@ -821,27 +897,46 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Library", style = MaterialTheme.typography.displaySmall, color = active.textPrimary)
-                if (isSignedIn) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(50),
-                        tint = active.accent.copy(alpha = 0.22f),
-                        onClick = onSyncYouTube
+                        tint = active.glassTintMedium,
+                        onClick = onOpenImportPlaylist
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (isSyncing) {
-                                CircularProgressIndicator(
-                                    color = active.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(Icons.Rounded.CloudSync, null, tint = active.accent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PlaylistPlay, null, tint = active.accent, modifier = Modifier.size(18.dp))
+                            Text("Import", style = MaterialTheme.typography.labelSmall, color = active.textPrimary)
+                        }
+                    }
+                    if (isSignedIn) {
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(50),
+                            tint = active.accent.copy(alpha = 0.22f),
+                            onClick = onSyncYouTube
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isSyncing) {
+                                    CircularProgressIndicator(
+                                        color = active.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.CloudSync, null, tint = active.accent, modifier = Modifier.size(18.dp))
+                                }
+                                Text("Sync YT", style = MaterialTheme.typography.labelSmall, color = active.accent)
                             }
-                            Text("Sync YT", style = MaterialTheme.typography.labelSmall, color = active.accent)
                         }
                     }
                 }
@@ -1027,6 +1122,7 @@ fun LibraryScreen(
                     onDownload = { onDownload(track) },
                     onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
+                    onOpenArtist = { onOpenArtistName(track.artist) },
                     onDelete = { onDeleteDownload(track.id) }
                 )
             }
@@ -1044,7 +1140,8 @@ fun LibraryScreen(
                     onLike = { onLike(track) },
                     onDownload = { onDownload(track) },
                     onPlayNext = { onPlayNext(track) },
-                    onAddToPlaylist = { onAddToPlaylist(track) }
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    onOpenArtist = { onOpenArtistName(track.artist) }
                 )
             }
         }
@@ -1073,7 +1170,8 @@ fun LibraryScreen(
                         onLike = { onLike(track) },
                         onDownload = { onDownload(track) },
                         onPlayNext = { onPlayNext(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        onOpenArtist = { onOpenArtistName(track.artist) }
                     )
                 }
             }
@@ -1134,11 +1232,13 @@ fun PlaylistDetailScreen(
     currentTrackId: String?,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
+    onShufflePlay: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onOpenArtistName: (String) -> Unit,
     onRemoveFromLocal: (trackId: String) -> Unit
 ) {
     val active = LocalZoroTheme.current
@@ -1158,28 +1258,102 @@ fun PlaylistDetailScreen(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        detail.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = active.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "${detail.tracks.size} track(s)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = active.textSecondary
-                    )
-                }
-                if (detail.tracks.isNotEmpty()) {
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        tint = active.accent.copy(alpha = 0.25f),
-                        onClick = onPlayAll
-                    ) {
-                        IconButton(onClick = onPlayAll) {
-                            Icon(Icons.Rounded.PlayArrow, "Play All", tint = active.accent)
+                Text(
+                    if (detail.isAlbum) "ALBUM" else "PLAYLIST",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = active.textSecondary
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            LiquidGlassSurface(shape = RoundedCornerShape(24.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(active.glassTintMedium),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!detail.thumbnailUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = detail.thumbnailUrl,
+                                    contentDescription = detail.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Rounded.MusicNote, null, tint = active.accent, modifier = Modifier.size(36.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                detail.title,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = active.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!detail.subtitle.isNullOrBlank()) {
+                                Text(
+                                    detail.subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = active.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = if (detail.isAlbum) {
+                                        Modifier.clickable {
+                                            onOpenArtistName(detail.subtitle.substringBefore("•").trim())
+                                        }
+                                    } else Modifier
+                                )
+                            }
+                            Text(
+                                "${detail.tracks.size} track(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = active.textMuted
+                            )
+                        }
+                    }
+                    if (detail.tracks.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onPlayAll,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = active.accent,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play all", fontWeight = FontWeight.SemiBold)
+                            }
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = active.glassTintMedium,
+                                onClick = onShufflePlay,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, null, tint = active.textPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Shuffle", style = MaterialTheme.typography.labelLarge, color = active.textPrimary)
+                                }
+                            }
                         }
                     }
                 }
@@ -1222,8 +1396,219 @@ fun PlaylistDetailScreen(
                     onDownload = { onDownload(track) },
                     onPlayNext = { onPlayNext(track) },
                     onAddToPlaylist = if (detail.localId == null) ({ onAddToPlaylist(track) }) else null,
+                    onOpenArtist = { onOpenArtistName(track.artist) },
                     onDelete = if (detail.localId != null) ({ onRemoveFromLocal(track.id) }) else null
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun ArtistDetailScreen(
+    detail: ArtistDetailState,
+    likedIds: Set<String>,
+    currentTrackId: String?,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onShufflePlay: () -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onLike: (Track) -> Unit,
+    onDownload: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit
+) {
+    val active = LocalZoroTheme.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 50.dp, bottom = 180.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidGlassSurface(shape = RoundedCornerShape(14.dp), onClick = onBack) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = active.textPrimary)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("ARTIST", style = MaterialTheme.typography.labelSmall, color = active.textSecondary)
+            }
+            Spacer(Modifier.height(14.dp))
+            LiquidGlassSurface(shape = RoundedCornerShape(26.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(CircleShape)
+                            .background(active.glassTintMedium),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!detail.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = detail.thumbnailUrl,
+                                contentDescription = detail.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Person, null, tint = active.accent, modifier = Modifier.size(48.dp))
+                        }
+                    }
+                    Text(
+                        text = detail.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = active.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!detail.subtitle.isNullOrBlank()) {
+                        Text(
+                            text = detail.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = active.textSecondary
+                        )
+                    }
+                    if (detail.topTracks.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onPlayAll,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = active.accent,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play all", fontWeight = FontWeight.SemiBold)
+                            }
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = active.glassTintMedium,
+                                onClick = onShufflePlay,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, null, tint = active.textPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Shuffle", style = MaterialTheme.typography.labelLarge, color = active.textPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (detail.isLoading) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = active.accent)
+                }
+            }
+        } else {
+            if (detail.topTracks.isNotEmpty()) {
+                item { SectionHeaderRow(title = "Top songs") }
+                items(detail.topTracks, key = { "art_tr_${it.id}" }) { track ->
+                    GlassTrackRow(
+                        track = track,
+                        isActive = currentTrackId == track.id,
+                        isLiked = likedIds.contains(track.id),
+                        onClick = { onPlayTrack(track, detail.topTracks) },
+                        onLike = { onLike(track) },
+                        onDownload = { onDownload(track) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) }
+                    )
+                }
+            }
+
+            if (detail.albums.isNotEmpty()) {
+                item {
+                    SectionHeaderRow(title = "Albums & singles")
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(detail.albums, key = { "art_alb_${it.browseId}" }) { album ->
+                            Column(
+                                modifier = Modifier
+                                    .width(138.dp)
+                                    .clickable { onOpenAlbum(album) }
+                            ) {
+                                LiquidGlassSurface(shape = RoundedCornerShape(18.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .background(active.glassTintMedium),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!album.thumbnailUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = album.thumbnailUrl,
+                                                contentDescription = album.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = active.accent, modifier = Modifier.size(34.dp))
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = album.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = active.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                album.year?.let { yr ->
+                                    Text(
+                                        text = yr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = active.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (detail.topTracks.isEmpty() && detail.albums.isEmpty()) {
+                item {
+                    LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                        Text(
+                            text = "No songs found for ${detail.name}.",
+                            color = active.textSecondary,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
             }
         }
     }

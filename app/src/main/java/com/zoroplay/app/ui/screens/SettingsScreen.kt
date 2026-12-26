@@ -78,6 +78,7 @@ fun SettingsScreen(
     isSignedIn: Boolean,
     cacheSizeBytes: Long,
     sleepTimerMinutesLeft: Int?,
+    sleepEndOfSong: Boolean = false,
     mutedTracks: List<MutedTrack>,
     updateStatusText: String,
     isCheckingUpdate: Boolean,
@@ -94,6 +95,7 @@ fun SettingsScreen(
     onSelectAudioQuality: (AudioQuality) -> Unit,
     onSelectPlaybackSpeed: (Float) -> Unit,
     onSelectSleepTimer: (Int?) -> Unit,
+    onToggleSleepEndOfSong: () -> Unit = {},
     onToggleAutoPlayRadio: (Boolean) -> Unit,
     onToggleSkipSilence: (Boolean) -> Unit,
     onToggleSafePlayback: (Boolean) -> Unit,
@@ -421,24 +423,56 @@ fun SettingsScreen(
                         Column {
                             Text("Sleep Timer", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                             Text(
-                                sleepTimerMinutesLeft?.let { "Pauses in $it min" } ?: "Off",
+                                when {
+                                    sleepEndOfSong -> "Pauses after current song"
+                                    sleepTimerMinutesLeft != null -> "Pauses in $sleepTimerMinutesLeft min"
+                                    else -> "Off"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = active.textSecondary
                             )
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val options: List<Int?> = listOf(null, 15, 30, 45, 60)
+                        val options: List<Int?> = listOf(15, 30, 45, 60)
+                        item {
+                            val isOff = !sleepEndOfSong && sleepTimerMinutesLeft == null
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = if (isOff) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
+                                onClick = { onSelectSleepTimer(null) }
+                            ) {
+                                Text(
+                                    text = "Off",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isOff) active.accent else active.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        item {
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = if (sleepEndOfSong) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
+                                onClick = onToggleSleepEndOfSong
+                            ) {
+                                Text(
+                                    text = "End of song",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sleepEndOfSong) active.accent else active.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                         items(options) { mins ->
-                            val selected = (mins == null && sleepTimerMinutesLeft == null) ||
-                                (mins != null && sleepTimerMinutesLeft == mins)
+                            val selected = !sleepEndOfSong && sleepTimerMinutesLeft == mins
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(50),
                                 tint = if (selected) active.accent.copy(alpha = 0.28f) else active.glassTintMedium,
                                 onClick = { onSelectSleepTimer(mins) }
                             ) {
                                 Text(
-                                    text = mins?.let { "${it}m" } ?: "Off",
+                                    text = "${mins}m",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) active.accent else active.textSecondary,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -688,7 +722,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.4.1", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.5.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

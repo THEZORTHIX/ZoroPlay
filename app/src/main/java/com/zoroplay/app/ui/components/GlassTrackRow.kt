@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -54,6 +55,7 @@ fun GlassTrackRow(
     modifier: Modifier = Modifier,
     onPlayNext: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onOpenArtist: (() -> Unit)? = null,
     onDontRecommend: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
@@ -157,6 +159,16 @@ fun GlassTrackRow(
                             onClick = {
                                 menuExpanded = false
                                 onAddToPlaylist()
+                            }
+                        )
+                    }
+                    if (onOpenArtist != null && track.artist.isNotBlank() && !track.artist.equals("Unknown Artist", true)) {
+                        DropdownMenuItem(
+                            text = { Text("Go to artist", color = theme.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Person, null, tint = theme.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenArtist()
                             }
                         )
                     }

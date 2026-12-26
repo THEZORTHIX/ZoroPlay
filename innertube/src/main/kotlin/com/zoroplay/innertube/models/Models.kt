@@ -23,9 +23,37 @@ data class AlbumSummary(
 )
 
 @Serializable
+data class ArtistSummary(
+    val browseId: String,
+    val name: String,
+    val subtitle: String? = null,
+    val thumbnailUrl: String? = null
+)
+
+@Serializable
+data class ArtistDetail(
+    val browseId: String? = null,
+    val name: String,
+    val subtitle: String? = null,
+    val thumbnailUrl: String? = null,
+    val topTracks: List<Track> = emptyList(),
+    val albums: List<AlbumSummary> = emptyList()
+)
+
+@Serializable
+data class PlaylistImportResult(
+    val title: String,
+    val subtitle: String? = null,
+    val thumbnailUrl: String? = null,
+    val tracks: List<Track> = emptyList(),
+    val error: String? = null
+)
+
+@Serializable
 data class SearchResult(
     val tracks: List<Track> = emptyList(),
-    val albums: List<AlbumSummary> = emptyList()
+    val albums: List<AlbumSummary> = emptyList(),
+    val artists: List<ArtistSummary> = emptyList()
 )
 
 @Serializable

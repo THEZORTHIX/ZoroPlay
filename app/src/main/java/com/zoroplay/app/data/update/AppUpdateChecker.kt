@@ -92,7 +92,7 @@ class AppUpdateChecker(
     }
 
     companion object {
-        const val CURRENT_VERSION = "0.4.1"
+        const val CURRENT_VERSION = "0.5.0"
         private const val RELEASES_API_URL =
             "https://api.github.com/repos/THEZORTHIX/ZoroPlay/releases/latest"
     }

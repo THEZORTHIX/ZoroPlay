@@ -32,12 +32,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -56,17 +60,21 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -225,6 +233,9 @@ fun ExpandedPlayerOverlay(
     playerGesturesEnabled: Boolean,
     showExtraSeekBar: Boolean,
     isLiked: Boolean,
+    playbackSpeed: Float = 1f,
+    sleepTimerMinutesLeft: Int? = null,
+    sleepEndOfSong: Boolean = false,
     onCollapse: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -237,7 +248,11 @@ fun ExpandedPlayerOverlay(
     onDontRecommend: (Track) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
-    onSelectQueueTrack: (Track) -> Unit
+    onSelectQueueTrack: (Track) -> Unit,
+    onSelectPlaybackSpeed: (Float) -> Unit = {},
+    onSelectSleepTimer: (Int?) -> Unit = {},
+    onToggleSleepEndOfSong: () -> Unit = {},
+    onOpenArtist: (String) -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
     val theme = LocalZoroTheme.current
@@ -326,11 +341,186 @@ fun ExpandedPlayerOverlay(
                             color = theme.textSecondary
                         )
                         Row {
+                            val hasQuickActive = sleepTimerMinutesLeft != null || sleepEndOfSong || playbackSpeed != 1f
+                            var showQuickSheet by remember { mutableStateOf(false) }
+                            IconButton(onClick = { showQuickSheet = true }) {
+                                Box {
+                                    Icon(
+                                        Icons.Rounded.Timer,
+                                        "Speed & Sleep Timer",
+                                        tint = if (hasQuickActive) theme.accent else theme.textSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    if (hasQuickActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(theme.accent)
+                                        )
+                                    }
+                                }
+                            }
                             IconButton(onClick = { onDontRecommend(track) }) {
                                 Icon(Icons.Rounded.Block, "Don't recommend", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
                             }
                             IconButton(onClick = { onDownload(track) }) {
                                 Icon(Icons.Rounded.Download, "Download", tint = theme.textSecondary)
+                            }
+                            if (showQuickSheet) {
+                                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                                ModalBottomSheet(
+                                    onDismissRequest = { showQuickSheet = false },
+                                    sheetState = sheetState,
+                                    containerColor = theme.solidCard
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
+                                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                                    ) {
+                                        Text(
+                                            "Quick Controls",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = theme.textPrimary
+                                        )
+                                        // Playback Speed
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Rounded.Speed, null, tint = theme.accent, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    "Playback Speed  •  ${playbackSpeed}x",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = theme.textPrimary
+                                                )
+                                            }
+                                            val speeds = listOf(0.75f, 1.0f, 1.15f, 1.25f, 1.5f, 2.0f)
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(speeds) { spd ->
+                                                    val selected = playbackSpeed == spd
+                                                    LiquidGlassSurface(
+                                                        shape = RoundedCornerShape(50),
+                                                        tint = if (selected) theme.accent.copy(alpha = 0.28f) else theme.glassTintMedium,
+                                                        onClick = { onSelectPlaybackSpeed(spd) }
+                                                    ) {
+                                                        Text(
+                                                            text = "${spd}x",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (selected) theme.accent else theme.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // Sleep Timer
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            val sleepLabel = when {
+                                                sleepEndOfSong -> "Pauses after current song"
+                                                sleepTimerMinutesLeft != null -> "Pauses in $sleepTimerMinutesLeft min"
+                                                else -> "Off"
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Rounded.Bedtime, null, tint = theme.accent, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Column {
+                                                    Text(
+                                                        "Sleep Timer",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = theme.textPrimary
+                                                    )
+                                                    Text(
+                                                        sleepLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = theme.textSecondary
+                                                    )
+                                                }
+                                            }
+                                            val minuteOptions: List<Int?> = listOf(15, 30, 45, 60)
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                item {
+                                                    val isOff = !sleepEndOfSong && sleepTimerMinutesLeft == null
+                                                    LiquidGlassSurface(
+                                                        shape = RoundedCornerShape(50),
+                                                        tint = if (isOff) theme.accent.copy(alpha = 0.28f) else theme.glassTintMedium,
+                                                        onClick = { onSelectSleepTimer(null) }
+                                                    ) {
+                                                        Text(
+                                                            text = "Off",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (isOff) theme.accent else theme.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                        )
+                                                    }
+                                                }
+                                                item {
+                                                    LiquidGlassSurface(
+                                                        shape = RoundedCornerShape(50),
+                                                        tint = if (sleepEndOfSong) theme.accent.copy(alpha = 0.28f) else theme.glassTintMedium,
+                                                        onClick = { onToggleSleepEndOfSong() }
+                                                    ) {
+                                                        Text(
+                                                            text = "End of song",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (sleepEndOfSong) theme.accent else theme.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                        )
+                                                    }
+                                                }
+                                                items(minuteOptions) { mins ->
+                                                    val selected = !sleepEndOfSong && sleepTimerMinutesLeft == mins
+                                                    LiquidGlassSurface(
+                                                        shape = RoundedCornerShape(50),
+                                                        tint = if (selected) theme.accent.copy(alpha = 0.28f) else theme.glassTintMedium,
+                                                        onClick = { onSelectSleepTimer(mins) }
+                                                    ) {
+                                                        Text(
+                                                            text = "${mins}m",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (selected) theme.accent else theme.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // Artist jump
+                                        if (track.artist.isNotBlank() && !track.artist.equals("Unknown Artist", true)) {
+                                            LiquidGlassSurface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                tint = theme.glassTintMedium,
+                                                onClick = {
+                                                    showQuickSheet = false
+                                                    onOpenArtist(track.artist)
+                                                }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Rounded.Person, null, tint = theme.accent, modifier = Modifier.size(20.dp))
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(
+                                                        "View artist: ${track.artist}",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = theme.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -508,7 +698,8 @@ fun ExpandedPlayerOverlay(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = theme.textSecondary,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { onOpenArtist(track.artist) }
                                 )
                             }
                             if (playerStyle != PlayerStyle.DISC_ARC) {
