@@ -70,6 +70,7 @@ import com.zoroplay.app.ui.screens.HomeScreen
 import com.zoroplay.app.ui.screens.LibraryScreen
 import com.zoroplay.app.ui.screens.ListenTogetherScreen
 import com.zoroplay.app.ui.screens.PlaylistDetailScreen
+import com.zoroplay.app.ui.screens.RecapScreen
 import com.zoroplay.app.ui.screens.SearchScreen
 import com.zoroplay.app.ui.screens.SettingsScreen
 import com.zoroplay.app.ui.theme.LocalZoroTheme
@@ -108,6 +109,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val downloadedTracks by vm.downloadedTracks.collectAsState()
     val recentlyPlayed by vm.recentlyPlayed.collectAsState()
     val playlists by vm.playlists.collectAsState()
+    val playEvents by vm.playEvents.collectAsState()
+    val totalListenedMs = remember(playEvents) { playEvents.sumOf { it.listenedMs } }
     val roomState by vm.roomState.collectAsState()
     val authSession by vm.authSession.collectAsState()
     val appearance by vm.appearanceState.collectAsState()
@@ -138,6 +141,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var showRecapScreen by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showListenScreen by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -145,12 +149,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
 
     // Proper Android Back button / gesture navigation
     BackHandler(
-        enabled = isPlayerExpanded || showSettingsScreen || showListenScreen || state.openArtist != null || state.openPlaylist != null || currentTab != AppTab.HOME
+        enabled = isPlayerExpanded || showSettingsScreen || showListenScreen || showRecapScreen || state.openArtist != null || state.openPlaylist != null || currentTab != AppTab.HOME
     ) {
         when {
             isPlayerExpanded -> isPlayerExpanded = false
             showSettingsScreen -> showSettingsScreen = false
             showListenScreen -> showListenScreen = false
+            showRecapScreen -> showRecapScreen = false
             state.openArtist != null -> vm.closeArtistDetail()
             state.openPlaylist != null -> vm.closePlaylistDetail()
             currentTab != AppTab.HOME -> currentTab = AppTab.HOME
@@ -206,6 +211,17 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onCreateRoom = vm::createRoom,
                 onJoin = vm::joinRoom,
                 onLeave = vm::leaveRoom
+            )
+
+            showRecapScreen -> RecapScreen(
+                playEvents = playEvents,
+                onBack = { showRecapScreen = false },
+                onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+                onOpenArtist = { artistName ->
+                    showRecapScreen = false
+                    vm.openArtistByName(artistName)
+                },
+                onClearStats = vm::clearPlayStats
             )
 
             openArtist != null -> ArtistDetailScreen(
@@ -331,6 +347,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                                 vm.clearImportError()
                                 showImportDialog = true
                             },
+                            onOpenRecap = { showRecapScreen = true },
+                            totalListenedMs = totalListenedMs,
                             onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
                             onPlayNext = vm::playNext,
                             onLike = vm::toggleLike,
@@ -377,6 +395,7 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onSelect = { idx ->
                     vm.closePlaylistDetail()
                     vm.closeArtistDetail()
+                    showRecapScreen = false
                     showSettingsScreen = false
                     showListenScreen = false
                     currentTab = AppTab.entries[idx]

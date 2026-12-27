@@ -18,6 +18,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.zoroplay.app.ZoroPlayApp
 import com.zoroplay.app.data.auth.AuthSession
+import com.zoroplay.app.data.db.PlayEventEntity
 import com.zoroplay.app.data.db.PlaylistEntity
 import com.zoroplay.app.data.db.PlaylistTrackCrossRef
 import com.zoroplay.app.data.db.TrackEntity
@@ -122,6 +123,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playlists: StateFlow<List<PlaylistEntity>> = dao.observePlaylists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val playEvents: StateFlow<List<PlayEventEntity>> = dao.observeAllPlayEvents()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val roomState: StateFlow<RoomConnectionState> = app.listenClient.state
@@ -297,20 +301,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var trackingTrackId: String? = null
+    private var trackingEventId: Long? = null
+    private var trackingAccumMs: Long = 0L
+    private var trackingLastFlushedMs: Long = 0L
+
     private fun startProgressTicker() {
         viewModelScope.launch {
             while (true) {
                 val controller = mediaController
-                if (controller != null && _uiState.value.currentTrack != null) {
+                val current = _uiState.value.currentTrack
+                if (controller != null && current != null) {
                     _uiState.update {
                         it.copy(
                             positionMs = controller.currentPosition.coerceAtLeast(0L),
                             durationMs = controller.duration.coerceAtLeast(0L)
                         )
                     }
+                    if (trackingTrackId != current.id) {
+                        flushActivePlayEvent()
+                        trackingTrackId = current.id
+                        trackingEventId = null
+                        trackingAccumMs = 0L
+                        trackingLastFlushedMs = 0L
+                    }
+                    if (controller.isPlaying) {
+                        trackingAccumMs += 250L
+                        // Record a play once the user listens for at least 10 seconds, then update every 10s.
+                        if (trackingEventId == null && trackingAccumMs >= 10_000L) {
+                            val newId = withContext(Dispatchers.IO) {
+                                dao.insertPlayEvent(
+                                    PlayEventEntity(
+                                        trackId = current.id,
+                                        title = current.title,
+                                        artist = current.artist,
+                                        thumbnailUrl = current.thumbnailUrl,
+                                        listenedMs = trackingAccumMs,
+                                        playedAt = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                            trackingEventId = newId
+                            trackingLastFlushedMs = trackingAccumMs
+                        } else if (trackingEventId != null && (trackingAccumMs - trackingLastFlushedMs) >= 10_000L) {
+                            val eventId = trackingEventId!!
+                            val elapsed = trackingAccumMs
+                            trackingLastFlushedMs = elapsed
+                            withContext(Dispatchers.IO) {
+                                dao.updatePlayEventDuration(eventId, elapsed)
+                            }
+                        }
+                    }
                 }
                 delay(250L)
             }
+        }
+    }
+
+    private fun flushActivePlayEvent() {
+        val eventId = trackingEventId ?: return
+        val elapsed = trackingAccumMs
+        if (elapsed <= trackingLastFlushedMs) return
+        trackingLastFlushedMs = elapsed
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updatePlayEventDuration(eventId, elapsed)
+        }
+    }
+
+    fun clearPlayStats() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.clearPlayEvents()
+            }
+            trackingEventId = null
+            trackingAccumMs = 0L
+            trackingLastFlushedMs = 0L
+            showBanner("Listening stats cleared")
         }
     }
 
@@ -532,6 +598,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeCandidateIndex = 0
         didFreshReResolve = false
         _karaokeOriginalTrack.value = null
+        flushActivePlayEvent()
+        trackingTrackId = track.id
+        trackingEventId = null
+        trackingAccumMs = 0L
+        trackingLastFlushedMs = 0L
 
         playJob = viewModelScope.launch {
             _uiState.update { state ->

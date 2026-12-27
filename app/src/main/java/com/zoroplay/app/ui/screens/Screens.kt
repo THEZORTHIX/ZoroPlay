@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -873,6 +874,8 @@ fun LibraryScreen(
     onOpenRemotePlaylist: (AlbumSummary) -> Unit,
     onDeleteDownload: (String) -> Unit,
     onOpenImportPlaylist: () -> Unit,
+    onOpenRecap: () -> Unit = {},
+    totalListenedMs: Long = 0L,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
     onLike: (Track) -> Unit,
@@ -1011,6 +1014,64 @@ fun LibraryScreen(
                             onClick = { activeFilter = LibraryFilter.RECENT },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        onClick = onOpenRecap
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            active.accent.copy(alpha = 0.42f),
+                                            Color(0xFFEC4899).copy(alpha = 0.28f)
+                                        )
+                                    )
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.BarChart,
+                                        null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            "My Recap",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            if (totalListenedMs > 0L) {
+                                                "${formatListeningDuration(totalListenedMs)} listened • Top songs & artists"
+                                            } else {
+                                                "Your top songs, artists & listening time"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.88f)
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    null,
+                                    tint = Color.White
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.zoroplay.innertube.models.Track
 import kotlinx.coroutines.flow.Flow
 
@@ -64,6 +66,17 @@ data class PlaylistTrackCrossRef(
     val position: Int = 0
 )
 
+@Entity(tableName = "play_events")
+data class PlayEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String? = null,
+    val listenedMs: Long = 0L,
+    val playedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface MusicDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -114,13 +127,45 @@ interface MusicDao {
         """
     )
     fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Insert
+    suspend fun insertPlayEvent(event: PlayEventEntity): Long
+
+    @Query("UPDATE play_events SET listenedMs = :listenedMs WHERE id = :id")
+    suspend fun updatePlayEventDuration(id: Long, listenedMs: Long)
+
+    @Query("SELECT * FROM play_events ORDER BY playedAt DESC")
+    fun observeAllPlayEvents(): Flow<List<PlayEventEntity>>
+
+    @Query("DELETE FROM play_events")
+    suspend fun clearPlayEvents()
 }
 
 @Database(
-    entities = [TrackEntity::class, PlaylistEntity::class, PlaylistTrackCrossRef::class],
-    version = 1,
+    entities = [TrackEntity::class, PlaylistEntity::class, PlaylistTrackCrossRef::class, PlayEventEntity::class],
+    version = 2,
     exportSchema = false
 )
 abstract class ZoroPlayDatabase : RoomDatabase() {
     abstract fun musicDao(): MusicDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `play_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `trackId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `listenedMs` INTEGER NOT NULL,
+                        `playedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+    }
 }

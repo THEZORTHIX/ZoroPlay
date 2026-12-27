@@ -42,7 +42,9 @@ class ZoroPlayApp : Application() {
             this,
             ZoroPlayDatabase::class.java,
             "zoroplay.db"
-        ).fallbackToDestructiveMigration().build()
+        )
+            .addMigrations(ZoroPlayDatabase.MIGRATION_1_2)
+            .build()
 
         authManager = AuthManager(this)
         appearancePrefs = AppearancePreferences(this)
