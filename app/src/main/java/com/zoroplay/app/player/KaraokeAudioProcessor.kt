@@ -41,7 +41,7 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
             return AudioFormat.NOT_SET
         }
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toFloat()
-        val cutoffHz = 160f
+        val cutoffHz = 185f
         lowPassAlpha = (1f - exp((-2.0 * Math.PI * cutoffHz) / sr)).toFloat().coerceIn(0.001f, 0.5f)
         midLowState = 0f
         return inputAudioFormat

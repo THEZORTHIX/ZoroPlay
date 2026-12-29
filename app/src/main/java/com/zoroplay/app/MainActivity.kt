@@ -143,6 +143,9 @@ private fun ZoroPlayRoot(
     val karaokePitchSemitones by vm.karaokePitchSemitones.collectAsState()
     val isFindingKaraokeTrack by vm.isFindingKaraokeTrack.collectAsState()
     val karaokeOriginalTrack by vm.karaokeOriginalTrack.collectAsState()
+    val activeKaraokeTrack by vm.activeKaraokeTrack.collectAsState()
+    val karaokeCandidates by vm.karaokeCandidates.collectAsState()
+    val karaokeStatusText by vm.karaokeStatusText.collectAsState()
     val lyricsOffsetMs by vm.lyricsOffsetMs.collectAsState()
     val lyricsSearchResults by vm.lyricsSearchResults.collectAsState()
     val isSearchingLyrics by vm.isSearchingLyrics.collectAsState()
@@ -481,6 +484,9 @@ private fun ZoroPlayRoot(
                     karaokePitchSemitones = karaokePitchSemitones,
                     isFindingKaraokeTrack = isFindingKaraokeTrack,
                     isKaraokeInstrumentalActive = karaokeOriginalTrack != null,
+                    activeKaraokeTrack = activeKaraokeTrack,
+                    karaokeCandidates = karaokeCandidates,
+                    karaokeStatusText = karaokeStatusText,
                     lyricsOffsetMs = lyricsOffsetMs,
                     lyricsSearchResults = lyricsSearchResults,
                     isSearchingLyrics = isSearchingLyrics,
@@ -503,6 +509,7 @@ private fun ZoroPlayRoot(
                     onKaraokeVocalReductionChange = vm::setKaraokeVocalReduction,
                     onKaraokePitchChange = vm::setKaraokePitchSemitones,
                     onFindKaraokeVersion = vm::findAndPlayKaraokeVersion,
+                    onSelectKaraokeCandidate = vm::selectKaraokeCandidate,
                     onRestoreOriginalFromKaraoke = vm::restoreOriginalFromKaraoke,
                     onAdjustLyricsOffset = vm::adjustLyricsOffset,
                     onResetLyricsOffset = vm::resetLyricsOffset,

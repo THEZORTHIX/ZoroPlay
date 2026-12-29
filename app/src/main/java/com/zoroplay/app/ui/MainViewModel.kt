@@ -167,6 +167,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _karaokeOriginalTrack = MutableStateFlow<Track?>(null)
     val karaokeOriginalTrack: StateFlow<Track?> = _karaokeOriginalTrack.asStateFlow()
 
+    private val _activeKaraokeTrack = MutableStateFlow<Track?>(null)
+    val activeKaraokeTrack: StateFlow<Track?> = _activeKaraokeTrack.asStateFlow()
+
+    private val _karaokeCandidates = MutableStateFlow<List<Track>>(emptyList())
+    val karaokeCandidates: StateFlow<List<Track>> = _karaokeCandidates.asStateFlow()
+
+    private val _karaokeStatusText = MutableStateFlow<String?>(null)
+    val karaokeStatusText: StateFlow<String?> = _karaokeStatusText.asStateFlow()
+
+    private var karaokeJob: kotlinx.coroutines.Job? = null
+    private var activePlaybackVideoId: String? = null
+
     private val _lyricsOffsetMs = MutableStateFlow(0L)
     val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
 
@@ -257,18 +269,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 AudioCacheHolder.removeTrack(app, current.id)
 
                                 // Step 1: Try the next candidate stream already fetched (M4A -> Opus -> lower bitrate)
+                                val activeVid = activePlaybackVideoId ?: current.id
                                 val nextIdx = activeCandidateIndex + 1
-                                if (failedTrackId == current.id && nextIdx < activeCandidates.size && nextIdx < 4) {
+                                if (failedTrackId == activeVid && nextIdx < activeCandidates.size && nextIdx < 4) {
                                     activeCandidateIndex = nextIdx
                                     val fallback = activeCandidates[nextIdx]
                                     startStreamPlayback(current, fallback, resumePos, bypassCache = true)
                                     return
                                 }
 
-                                // Step 2: Do one fresh re-resolve with flipped codec preference and cache bypass
+                                // Step 2: Do one fresh re-resolve with flipped codec preference (uses actual karaoke ID if swapped!)
                                 if (!didFreshReResolve) {
                                     didFreshReResolve = true
-                                    retryWithFreshStream(current, resumePos, flipCodec = true)
+                                    val retryTarget = _activeKaraokeTrack.value ?: current
+                                    retryWithFreshStream(retryTarget, resumePos, flipCodec = true, displayTrack = current)
                                     return
                                 }
                             }
@@ -567,7 +581,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun retryWithFreshStream(track: Track, resumePositionMs: Long, flipCodec: Boolean = false) {
+    private fun retryWithFreshStream(
+        track: Track,
+        resumePositionMs: Long,
+        flipCodec: Boolean = false,
+        displayTrack: Track = track
+    ) {
         playJob?.cancel()
         playJob = viewModelScope.launch {
             _uiState.update { it.copy(isBuffering = true) }
@@ -585,7 +604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            if (_uiState.value.currentTrack?.id != track.id) return@launch
+            if (_uiState.value.currentTrack?.id != displayTrack.id) return@launch
             if (candidates.isEmpty()) {
                 _uiState.update {
                     it.copy(
@@ -599,17 +618,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeCandidates = candidates
             activeCandidateIndex = 0
             failedTrackId = track.id
-            startStreamPlayback(track, candidates.first(), resumePositionMs, bypassCache = true)
+            activePlaybackVideoId = track.id
+            startStreamPlayback(displayTrack, candidates.first(), resumePositionMs, bypassCache = true)
         }
     }
 
     fun playTrack(track: Track, newQueue: List<Track>? = null, broadcast: Boolean = true) {
         playJob?.cancel()
+        karaokeJob?.cancel()
         failedTrackId = track.id
+        activePlaybackVideoId = track.id
         activeCandidates = emptyList()
         activeCandidateIndex = 0
         didFreshReResolve = false
         _karaokeOriginalTrack.value = null
+        _activeKaraokeTrack.value = null
+        _karaokeCandidates.value = emptyList()
+        _karaokeStatusText.value = null
+        _isFindingKaraokeTrack.value = false
         _lyricsOffsetMs.value = 0L
         flushActivePlayEvent()
         trackingTrackId = track.id
@@ -1490,30 +1516,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         applyPlaybackParameters()
     }
 
+    fun cancelKaraokeSearch() {
+        karaokeJob?.cancel()
+        _isFindingKaraokeTrack.value = false
+        _karaokeStatusText.value = null
+    }
+
     fun findAndPlayKaraokeVersion() {
         val current = _karaokeOriginalTrack.value ?: _uiState.value.currentTrack ?: return
-        if (_isFindingKaraokeTrack.value) return
-        viewModelScope.launch {
+        if (_isFindingKaraokeTrack.value) {
+            cancelKaraokeSearch()
+            return
+        }
+        // If we already found versions for this song, reuse them immediately (zero re-search delay!)
+        val cached = _karaokeCandidates.value
+        if (cached.isNotEmpty()) {
+            selectKaraokeCandidate(cached.first())
+            return
+        }
+        karaokeJob?.cancel()
+        karaokeJob = viewModelScope.launch {
             _isFindingKaraokeTrack.value = true
-            val cleanArtist = current.artist.substringBefore(",").substringBefore("&").trim()
-            val query = "${current.title} $cleanArtist karaoke instrumental"
-            val candidate = withContext(Dispatchers.IO) {
-                val res = app.innerTube.search(query, SearchFilter.SONGS)
-                val pool = res.tracks.ifEmpty {
-                    app.innerTube.search("${current.title} karaoke", SearchFilter.ALL).tracks
-                }
-                pool.firstOrNull { t ->
-                    t.id != current.id &&
-                        (t.title.contains("karaoke", true) ||
-                            t.title.contains("instrumental", true) ||
-                            t.title.contains("off vocal", true))
-                } ?: pool.firstOrNull { t -> t.id != current.id }
+            _karaokeStatusText.value = "Searching YouTube..."
+            val durationSec = (_uiState.value.durationMs / 1000L).takeIf { it > 0 } ?: current.durationSec
+            val found = withContext(Dispatchers.IO) {
+                app.innerTube.searchKaraokeVersions(
+                    rawTitle = current.title,
+                    rawArtist = current.artist,
+                    originalId = current.id,
+                    originalDurationSec = durationSec
+                )
             }
-            if (candidate == null) {
+            if (_uiState.value.currentTrack?.id != current.id) {
                 _isFindingKaraokeTrack.value = false
-                showBanner("No instrumental version found — try the Vocal Reduction slider!")
+                _karaokeStatusText.value = null
                 return@launch
             }
+            if (found.isEmpty()) {
+                _isFindingKaraokeTrack.value = false
+                _karaokeStatusText.value = "No instrumental found — use Vocal Reduction"
+                showBanner("No instrumental found on YouTube — try Vocal Reduction!")
+                return@launch
+            }
+            _karaokeCandidates.value = found
+            // Try top match; if its stream fails to resolve, automatically try #2 so it almost never fails
+            val appearance = app.appearancePrefs.state.value
+            for ((idx, candidate) in found.take(3).withIndex()) {
+                _karaokeStatusText.value = if (idx == 0) "Loading instrumental..." else "Trying backup version..."
+                val (streams, _) = withContext(Dispatchers.IO) {
+                    if (appearance.usePythonResolver) {
+                        val (s, e) = app.innerTube.getStreamFromPythonResolver(appearance.resolverUrl, candidate.id)
+                        listOfNotNull(s) to e
+                    } else {
+                        app.innerTube.getAudioStreamCandidates(
+                            videoId = candidate.id,
+                            maxBitrateBps = appearance.audioQuality.maxBitrateBps,
+                            preferOpus = appearance.preferOpus
+                        )
+                    }
+                }
+                if (_uiState.value.currentTrack?.id != current.id) return@launch
+                if (streams.isNotEmpty()) {
+                    _isFindingKaraokeTrack.value = false
+                    _karaokeStatusText.value = null
+                    _karaokeOriginalTrack.value = current
+                    _activeKaraokeTrack.value = candidate
+                    activeCandidates = streams
+                    activeCandidateIndex = 0
+                    didFreshReResolve = false
+                    failedTrackId = candidate.id
+                    activePlaybackVideoId = candidate.id
+                    setKaraokeVocalReduction(0f)
+                    startStreamPlayback(current, streams.first(), resumePositionMs = 0L, bypassCache = false)
+                    showBanner("Instrumental: ${candidate.title}")
+                    return@launch
+                }
+            }
+            _isFindingKaraokeTrack.value = false
+            _karaokeStatusText.value = "Couldn't load stream — tap Versions to try another"
+            showBanner("Couldn't stream top match — try another version or Vocal Reduction")
+        }
+    }
+
+    fun selectKaraokeCandidate(candidate: Track) {
+        val current = _karaokeOriginalTrack.value ?: _uiState.value.currentTrack ?: return
+        karaokeJob?.cancel()
+        karaokeJob = viewModelScope.launch {
+            _isFindingKaraokeTrack.value = true
+            _karaokeStatusText.value = "Loading ${candidate.title}..."
             val appearance = app.appearancePrefs.state.value
             val (streams, err) = withContext(Dispatchers.IO) {
                 if (appearance.usePythonResolver) {
@@ -1527,27 +1617,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            if (_uiState.value.currentTrack?.id != current.id) return@launch
             _isFindingKaraokeTrack.value = false
             if (streams.isEmpty()) {
-                showBanner("Could not play instrumental: ${err ?: "unavailable"}")
+                _karaokeStatusText.value = "Unavailable: ${err ?: "try another"}"
+                showBanner("Couldn't play that version — try another")
                 return@launch
             }
-            // Keep original song title, artwork, and synced lyrics visible!
+            _karaokeStatusText.value = null
             _karaokeOriginalTrack.value = current
+            _activeKaraokeTrack.value = candidate
             activeCandidates = streams
             activeCandidateIndex = 0
             didFreshReResolve = false
-            failedTrackId = current.id
-            // Turn DSP suppressor off since we switched to a real instrumental track
+            failedTrackId = candidate.id
+            activePlaybackVideoId = candidate.id
             setKaraokeVocalReduction(0f)
-            startStreamPlayback(current, streams.first(), resumePositionMs = 0L, bypassCache = true)
-            showBanner("Switched to: ${candidate.title}")
+            startStreamPlayback(current, streams.first(), resumePositionMs = 0L, bypassCache = false)
+            showBanner("Instrumental: ${candidate.title}")
         }
     }
 
     fun restoreOriginalFromKaraoke() {
+        karaokeJob?.cancel()
         val original = _karaokeOriginalTrack.value ?: return
         _karaokeOriginalTrack.value = null
+        _activeKaraokeTrack.value = null
+        _karaokeStatusText.value = null
+        _isFindingKaraokeTrack.value = false
         playTrack(original)
     }
 

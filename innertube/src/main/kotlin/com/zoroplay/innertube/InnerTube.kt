@@ -19,6 +19,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -178,6 +180,182 @@ class InnerTube(
             albums = albums.distinctBy { it.browseId },
             artists = artists.distinctBy { it.browseId }
         )
+    }
+
+    /**
+     * Searches regular YouTube (WEB) + YouTube Music (WEB_REMIX) in parallel so we actually
+     * find karaoke / instrumental uploads instead of losing them to YT Music's SONGS filter.
+     * Ranks strict karaoke/instrumental title matches with similar duration to the original song.
+     */
+    suspend fun searchKaraokeVersions(
+        rawTitle: String,
+        rawArtist: String,
+        originalId: String,
+        originalDurationSec: Long
+    ): List<Track> = coroutineScope {
+        val cleanTitle = cleanKaraokeTitle(rawTitle)
+        val cleanArtist = rawArtist
+            .split(",", "&", "•", "feat.", "ft.", ignoreCase = true)
+            .firstOrNull()?.trim().orEmpty()
+            .takeUnless { it.equals("Unknown Artist", true) }
+            .orEmpty()
+
+        val ytQuery = "$cleanTitle $cleanArtist karaoke".trim()
+        val ytmQuery = "$cleanTitle $cleanArtist instrumental".trim()
+
+        val ytDeferred = async {
+            val resp = runCatching {
+                postRaw(
+                    endpoint = "search",
+                    profile = InnerTubeClientProfile.WEB,
+                    body = contextBody(InnerTubeClientProfile.WEB) {
+                        put("query", ytQuery)
+                    }
+                )
+            }.getOrNull() ?: return@async emptyList()
+            val out = mutableListOf<Track>()
+            extractVideoRenderers(resp, out)
+            out
+        }
+
+        val ytInstDeferred = async {
+            val resp = runCatching {
+                postRaw(
+                    endpoint = "search",
+                    profile = InnerTubeClientProfile.WEB,
+                    body = contextBody(InnerTubeClientProfile.WEB) {
+                        put("query", ytmQuery)
+                    }
+                )
+            }.getOrNull() ?: return@async emptyList()
+            val out = mutableListOf<Track>()
+            extractVideoRenderers(resp, out)
+            out
+        }
+
+        val ytmDeferred = async {
+            search(ytmQuery, SearchFilter.ALL).tracks
+        }
+
+        val combined = (ytDeferred.await() + ytInstDeferred.await() + ytmDeferred.await())
+            .distinctBy { it.id }
+            .filter { it.id != originalId }
+
+        val origLower = rawTitle.lowercase()
+        val positiveKeys = listOf(
+            "karaoke", "instrumental", "off vocal", "minus one",
+            "backing track", "no vocal", "sing along", "track only", "clean track"
+        )
+        val junkKeys = listOf(
+            "reaction", "review", "tutorial", "lesson", "how to play",
+            "shorts", "#short", "1 hour", "10 hour", "loop", "behind the scenes"
+        )
+        val remixKeys = listOf("remix", "slowed", "reverb", "nightcore", "8d", "mashup", "lofi", "lo-fi")
+
+        val titleTokens = cleanTitle.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 }
+
+        val scored = combined.mapNotNull { track ->
+            val tLow = track.title.lowercase()
+            if (junkKeys.any { tLow.contains(it) }) return@mapNotNull null
+
+            val hasKeyword = positiveKeys.any { tLow.contains(it) }
+            if (!hasKeyword) return@mapNotNull null
+
+            // Avoid random shorts (< 45s) or long compilations (> 12m when song is normal)
+            if (track.durationSec in 1..44) return@mapNotNull null
+            if (originalDurationSec in 60..600 && track.durationSec > originalDurationSec * 2 + 120) {
+                return@mapNotNull null
+            }
+
+            var score = 0
+            if (tLow.contains("karaoke")) score += 45
+            if (tLow.contains("instrumental")) score += 45
+            if (tLow.contains("official instrumental")) score += 25
+            if (tLow.contains("without vocals") || tLow.contains("no vocal") || tLow.contains("minus one")) score += 20
+
+            // Check title token overlap so we don't pick a totally different song
+            if (titleTokens.isNotEmpty()) {
+                val hits = titleTokens.count { tLow.contains(it) }
+                if (hits == 0) return@mapNotNull null
+                score += (hits * 30) / titleTokens.size
+            }
+
+            if (cleanArtist.isNotBlank() && (tLow.contains(cleanArtist.lowercase()) || track.artist.contains(cleanArtist, true))) {
+                score += 12
+            }
+
+            // Reward duration close to the original song
+            if (originalDurationSec > 30 && track.durationSec > 30) {
+                val diff = kotlin.math.abs(track.durationSec - originalDurationSec)
+                score += when {
+                    diff <= 10 -> 30
+                    diff <= 25 -> 20
+                    diff <= 45 -> 10
+                    diff <= 90 -> 0
+                    else -> -25
+                }
+            }
+
+            // Penalize unwanted slowed/reverb/remix unless original asked for it
+            for (rk in remixKeys) {
+                if (tLow.contains(rk) && !origLower.contains(rk)) score -= 25
+            }
+
+            track to score
+        }
+
+        scored
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(8)
+    }
+
+    private fun cleanKaraokeTitle(raw: String): String {
+        return raw
+            .replace(Regex("""\s*\([^)]*(?:from|official|video|audio|lyric|remaster|version|feat\.?|ft\.?|ost|soundtrack|hd|4k|full song)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\[[^\]]*]"""), "")
+            .replace(Regex("""\s*\|.*$"""), "")
+            .replace(Regex("""\s+(?:feat\.?|ft\.?)\s+.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+-\s+(?:from|official|lyric|audio|video|single|remaster).*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { raw.trim() }
+    }
+
+    private fun extractVideoRenderers(node: JsonElement, tracks: MutableList<Track>) {
+        when (node) {
+            is JsonArray -> node.forEach { extractVideoRenderers(it, tracks) }
+            is JsonObject -> {
+                node["videoRenderer"]?.jsonObject?.let { vr ->
+                    val videoId = vr["videoId"]?.jsonPrimitive?.content ?: return@let
+                    val title = vr["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.content.orEmpty() }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: vr["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+                        ?: return@let
+                    val channel = vr["ownerText"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                        ?: vr["longBylineText"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                        ?: "YouTube"
+                    val lenText = vr["lengthText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+                    val thumb = vr["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                    tracks.add(
+                        Track(
+                            id = videoId,
+                            title = title,
+                            artist = channel,
+                            durationSec = parseDurationToSeconds(lenText),
+                            thumbnailUrl = thumb
+                        )
+                    )
+                }
+                node.values.forEach { extractVideoRenderers(it, tracks) }
+            }
+            else -> Unit
+        }
     }
 
     /**

@@ -21,6 +21,14 @@ data class InnerTubeClientProfile(
     val androidSdkVersion: Int? = null
 ) {
     companion object {
+        val WEB = InnerTubeClientProfile(
+            clientName = "WEB",
+            clientVersion = "2.20250303.01.00",
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            apiBase = "https://www.youtube.com/youtubei/v1",
+            isWebClient = true
+        )
+
         val WEB_REMIX = InnerTubeClientProfile(
             clientName = "WEB_REMIX",
             clientVersion = "1.20250303.01.00",

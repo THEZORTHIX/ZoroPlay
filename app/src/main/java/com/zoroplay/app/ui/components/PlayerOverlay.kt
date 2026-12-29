@@ -250,6 +250,9 @@ fun ExpandedPlayerOverlay(
     karaokePitchSemitones: Int = 0,
     isFindingKaraokeTrack: Boolean = false,
     isKaraokeInstrumentalActive: Boolean = false,
+    activeKaraokeTrack: Track? = null,
+    karaokeCandidates: List<Track> = emptyList(),
+    karaokeStatusText: String? = null,
     lyricsOffsetMs: Long = 0L,
     lyricsSearchResults: List<LyricsSearchCandidate> = emptyList(),
     isSearchingLyrics: Boolean = false,
@@ -272,6 +275,7 @@ fun ExpandedPlayerOverlay(
     onKaraokeVocalReductionChange: (Float) -> Unit = {},
     onKaraokePitchChange: (Int) -> Unit = {},
     onFindKaraokeVersion: () -> Unit = {},
+    onSelectKaraokeCandidate: (Track) -> Unit = {},
     onRestoreOriginalFromKaraoke: () -> Unit = {},
     onAdjustLyricsOffset: (Long) -> Unit = {},
     onResetLyricsOffset: () -> Unit = {},
@@ -601,6 +605,9 @@ fun ExpandedPlayerOverlay(
                                 pitchSemitones = karaokePitchSemitones,
                                 isFindingInstrumental = isFindingKaraokeTrack,
                                 isInstrumentalActive = isKaraokeInstrumentalActive,
+                                activeKaraokeTrack = activeKaraokeTrack,
+                                karaokeCandidates = karaokeCandidates,
+                                karaokeStatusText = karaokeStatusText,
                                 onSeek = onSeek,
                                 onAdjustOffset = onAdjustLyricsOffset,
                                 onResetOffset = onResetLyricsOffset,
@@ -611,6 +618,7 @@ fun ExpandedPlayerOverlay(
                                 onVocalReductionChange = onKaraokeVocalReductionChange,
                                 onPitchChange = onKaraokePitchChange,
                                 onFindInstrumental = onFindKaraokeVersion,
+                                onSelectKaraokeCandidate = onSelectKaraokeCandidate,
                                 onRestoreOriginal = onRestoreOriginalFromKaraoke
                             )
 
@@ -1768,6 +1776,9 @@ private fun KaraokeModeView(
     pitchSemitones: Int,
     isFindingInstrumental: Boolean,
     isInstrumentalActive: Boolean,
+    activeKaraokeTrack: Track?,
+    karaokeCandidates: List<Track>,
+    karaokeStatusText: String?,
     onSeek: (Long) -> Unit,
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
@@ -1775,9 +1786,11 @@ private fun KaraokeModeView(
     onVocalReductionChange: (Float) -> Unit,
     onPitchChange: (Int) -> Unit,
     onFindInstrumental: () -> Unit,
+    onSelectKaraokeCandidate: (Track) -> Unit,
     onRestoreOriginal: () -> Unit
 ) {
     val theme = LocalZoroTheme.current
+    var showVersionsDialog by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1947,36 +1960,116 @@ private fun KaraokeModeView(
                         }
                     }
 
-                    // 1-tap Instrumental / Original swap
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(50),
-                        tint = if (isInstrumentalActive) theme.accent.copy(alpha = 0.28f) else theme.glassTintLight,
-                        onClick = {
-                            if (!isFindingInstrumental) {
-                                if (isInstrumentalActive) onRestoreOriginal() else onFindInstrumental()
+                    // 1-tap Instrumental / Original swap (tap while finding to cancel)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (karaokeCandidates.size > 1 && !isFindingInstrumental) {
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = theme.glassTintLight,
+                                onClick = { showVersionsDialog = true }
+                            ) {
+                                Text(
+                                    "Versions",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
                             }
                         }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(50),
+                            tint = if (isInstrumentalActive) theme.accent.copy(alpha = 0.28f) else theme.glassTintLight,
+                            onClick = {
+                                when {
+                                    isFindingInstrumental -> onFindInstrumental() // cancels in-flight search
+                                    isInstrumentalActive -> onRestoreOriginal()
+                                    else -> onFindInstrumental()
+                                }
+                            }
                         ) {
-                            if (isFindingInstrumental) {
-                                CircularProgressIndicator(color = theme.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                                Text("Finding...", style = MaterialTheme.typography.labelSmall, color = theme.textPrimary)
-                            } else if (isInstrumentalActive) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = theme.accent, modifier = Modifier.size(14.dp))
-                                Text("Original Audio", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.accent)
-                            } else {
-                                Icon(Icons.Rounded.Mic, null, tint = theme.accent, modifier = Modifier.size(14.dp))
-                                Text("Instrumental", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isFindingInstrumental) {
+                                    CircularProgressIndicator(color = theme.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                    Text("Cancel", style = MaterialTheme.typography.labelSmall, color = theme.textPrimary)
+                                } else if (isInstrumentalActive) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = theme.accent, modifier = Modifier.size(14.dp))
+                                    Text("Original", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.accent)
+                                } else {
+                                    Icon(Icons.Rounded.Mic, null, tint = theme.accent, modifier = Modifier.size(14.dp))
+                                    Text("Instrumental", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                }
                             }
                         }
                     }
                 }
+                val infoLine = karaokeStatusText
+                    ?: activeKaraokeTrack?.let { "Playing: ${it.title}" }
+                if (!infoLine.isNullOrBlank()) {
+                    Text(
+                        text = infoLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isInstrumentalActive) theme.accent else theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
+    }
+
+    if (showVersionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showVersionsDialog = false },
+            containerColor = theme.solidCard,
+            title = { Text("Pick instrumental version", color = theme.textPrimary) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(karaokeCandidates, key = { it.id }) { item ->
+                        val selected = item.id == activeKaraokeTrack?.id
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            tint = if (selected) theme.accent.copy(alpha = 0.24f) else theme.glassTintMedium,
+                            onClick = {
+                                showVersionsDialog = false
+                                onSelectKaraokeCandidate(item)
+                            }
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(
+                                    item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) theme.accent else theme.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        item.artist,
+                                        item.durationSec.takeIf { it > 0 }?.let { formatTime(it * 1000L) }
+                                    ).joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVersionsDialog = false }) {
+                    Text("Close", color = theme.textSecondary)
+                }
+            }
+        )
     }
 }
 
