@@ -139,6 +139,21 @@ interface MusicDao {
 
     @Query("DELETE FROM play_events")
     suspend fun clearPlayEvents()
+
+    @Query("UPDATE playlists SET name = :name WHERE id = :id")
+    suspend fun renamePlaylist(id: Long, name: String)
+
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, position ASC")
+    suspend fun getAllPlaylistCrossRefsOnce(): List<PlaylistTrackCrossRef>
+
+    @Query("SELECT * FROM play_events ORDER BY playedAt DESC")
+    suspend fun getAllPlayEventsOnce(): List<PlayEventEntity>
 }
 
 @Database(

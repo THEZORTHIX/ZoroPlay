@@ -396,6 +396,10 @@ class SearchHistoryStore(context: Context) {
         save(emptyList())
     }
 
+    fun replaceAll(items: List<String>) {
+        save(items.map { it.trim() }.filter { it.length >= 2 }.distinct().take(15))
+    }
+
     companion object {
         private const val KEY_ITEMS = "items"
         private const val SEP = "\u001F"
@@ -469,6 +473,11 @@ class NotRecommendStore(context: Context) {
 
     fun clearAll() {
         save(emptyList())
+    }
+
+    fun replaceAll(list: List<MutedTrack>) {
+        val now = System.currentTimeMillis()
+        save(list.filterNot { it.isExpired(now) }.distinctBy { it.id })
     }
 
     fun mutedIds(): Set<String> {

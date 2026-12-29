@@ -61,11 +61,13 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -73,11 +75,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -114,6 +119,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.zoroplay.app.data.lyrics.LyricsSearchCandidate
 import com.zoroplay.app.ui.MainUiState
 import com.zoroplay.app.ui.RepeatMode as ZoroRepeatMode
 import com.zoroplay.app.ui.theme.LocalLiquidGlassEnabled
@@ -244,6 +250,9 @@ fun ExpandedPlayerOverlay(
     karaokePitchSemitones: Int = 0,
     isFindingKaraokeTrack: Boolean = false,
     isKaraokeInstrumentalActive: Boolean = false,
+    lyricsOffsetMs: Long = 0L,
+    lyricsSearchResults: List<LyricsSearchCandidate> = emptyList(),
+    isSearchingLyrics: Boolean = false,
     onCollapse: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -264,6 +273,11 @@ fun ExpandedPlayerOverlay(
     onKaraokePitchChange: (Int) -> Unit = {},
     onFindKaraokeVersion: () -> Unit = {},
     onRestoreOriginalFromKaraoke: () -> Unit = {},
+    onAdjustLyricsOffset: (Long) -> Unit = {},
+    onResetLyricsOffset: () -> Unit = {},
+    onSearchLyricsManual: (String) -> Unit = {},
+    onSelectManualLyrics: (LyricsSearchCandidate) -> Unit = {},
+    onClearLyricsSearchResults: () -> Unit = {},
     onOpenArtist: (String) -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
@@ -271,6 +285,7 @@ fun ExpandedPlayerOverlay(
     val appGlass = LocalLiquidGlassEnabled.current
     val view = LocalView.current
     var activeTab by remember { mutableStateOf(PlayerTab.ART) }
+    var showLyricsSearchDialog by remember { mutableStateOf(false) }
 
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val animatedOffsetY by animateFloatAsState(
@@ -567,15 +582,32 @@ fun ExpandedPlayerOverlay(
                                 )
                             }
 
-                            PlayerTab.LYRICS -> SyncedLyricsView(state = state, onSeek = onSeek)
+                            PlayerTab.LYRICS -> SyncedLyricsView(
+                                state = state,
+                                offsetMs = lyricsOffsetMs,
+                                onSeek = onSeek,
+                                onAdjustOffset = onAdjustLyricsOffset,
+                                onResetOffset = onResetLyricsOffset,
+                                onOpenLyricsSearch = {
+                                    onClearLyricsSearchResults()
+                                    showLyricsSearchDialog = true
+                                }
+                            )
 
                             PlayerTab.KARAOKE -> KaraokeModeView(
                                 state = state,
+                                offsetMs = lyricsOffsetMs,
                                 vocalReduction = karaokeVocalReduction,
                                 pitchSemitones = karaokePitchSemitones,
                                 isFindingInstrumental = isFindingKaraokeTrack,
                                 isInstrumentalActive = isKaraokeInstrumentalActive,
                                 onSeek = onSeek,
+                                onAdjustOffset = onAdjustLyricsOffset,
+                                onResetOffset = onResetLyricsOffset,
+                                onOpenLyricsSearch = {
+                                    onClearLyricsSearchResults()
+                                    showLyricsSearchDialog = true
+                                },
                                 onVocalReductionChange = onKaraokeVocalReductionChange,
                                 onPitchChange = onKaraokePitchChange,
                                 onFindInstrumental = onFindKaraokeVersion,
@@ -958,6 +990,19 @@ fun ExpandedPlayerOverlay(
                 }
             }
         }
+    }
+    if (showLyricsSearchDialog) {
+        ManualLyricsSearchDialog(
+            initialQuery = "${track.title} ${track.artist.substringBefore(",").trim()}".trim(),
+            results = lyricsSearchResults,
+            isSearching = isSearchingLyrics,
+            onSearch = onSearchLyricsManual,
+            onSelect = { candidate ->
+                onSelectManualLyrics(candidate)
+                showLyricsSearchDialog = false
+            },
+            onDismiss = { showLyricsSearchDialog = false }
+        )
     }
     }
 }
@@ -1467,60 +1512,250 @@ private fun ArtworkImage(track: Track, tint: Color) {
 }
 
 @Composable
-private fun SyncedLyricsView(
-    state: MainUiState,
-    onSeek: (Long) -> Unit
+private fun LyricsControlBar(
+    offsetMs: Long,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onOpenLyricsSearch: () -> Unit
 ) {
     val theme = LocalZoroTheme.current
-    if (state.isLoadingLyrics) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = theme.accent)
+    val sec = offsetMs / 1000f
+    val label = if (offsetMs == 0L) "0.0s" else "%+.1fs".format(sec)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(50),
+                tint = theme.glassTintMedium,
+                onClick = { onAdjustOffset(-500L) }
+            ) {
+                Text(
+                    "-0.5s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (offsetMs != 0L) theme.accent else theme.textSecondary,
+                modifier = Modifier
+                    .clickable { onResetOffset() }
+                    .padding(horizontal = 4.dp)
+            )
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(50),
+                tint = theme.glassTintMedium,
+                onClick = { onAdjustOffset(500L) }
+            ) {
+                Text(
+                    "+0.5s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
-        return
-    }
-    if (state.lyrics.hasSynced) {
-        val lines = state.lyrics.syncedLines
-        val activeIndex = lines.indexOfLast { it.timestampMs <= state.positionMs }.coerceAtLeast(0)
-        val listState = rememberLazyListState()
-        LaunchedEffect(activeIndex) {
-            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        LiquidGlassSurface(
+            shape = RoundedCornerShape(50),
+            tint = theme.glassTintMedium,
+            onClick = onOpenLyricsSearch
         ) {
-            itemsIndexed(lines) { index, line ->
-                val isActive = index == activeIndex
-                Text(
-                    text = line.text,
-                    fontSize = if (isActive) 22.sp else 17.sp,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isActive) theme.textPrimary else theme.textMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSeek(line.timestampMs) }
-                        .padding(horizontal = 8.dp)
-                )
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Rounded.Search, "Search lyrics", tint = theme.accent, modifier = Modifier.size(14.dp))
+                Text("Wrong lyrics?", style = MaterialTheme.typography.labelSmall, color = theme.textPrimary)
             }
         }
-    } else if (!state.lyrics.plainText.isNullOrBlank()) {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            item {
-                Text(
-                    text = state.lyrics.plainText.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = theme.textSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    }
+}
+
+@Composable
+private fun ManualLyricsSearchDialog(
+    initialQuery: String,
+    results: List<LyricsSearchCandidate>,
+    isSearching: Boolean,
+    onSearch: (String) -> Unit,
+    onSelect: (LyricsSearchCandidate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalZoroTheme.current
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    LaunchedEffect(Unit) {
+        if (initialQuery.isNotBlank()) onSearch(initialQuery)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = theme.solidCard,
+        title = { Text("Search lyrics", color = theme.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = { Text("Song or artist", color = theme.textMuted) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.glassBorderTop,
+                            focusedTextColor = theme.textPrimary,
+                            unfocusedTextColor = theme.textPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onSearch(query) }) {
+                        Icon(Icons.Rounded.Search, "Search", tint = theme.accent)
+                    }
+                }
+                when {
+                    isSearching -> Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = theme.accent, modifier = Modifier.size(26.dp))
+                    }
+                    results.isEmpty() -> Text(
+                        "No results yet. Try shortening the title.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = theme.textMuted
+                    )
+                    else -> LazyColumn(
+                        modifier = Modifier.height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(results, key = { it.id }) { item ->
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                tint = theme.glassTintMedium,
+                                onClick = { onSelect(item) }
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = theme.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (item.hasSynced) "SYNCED" else "PLAIN",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (item.hasSynced) theme.accent else theme.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        listOfNotNull(
+                                            item.artist,
+                                            item.durationSec.takeIf { it > 0 }?.let { formatTime(it * 1000L) }
+                                        ).joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = theme.textSecondary)
             }
         }
-    } else {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No lyrics found for this track.", color = theme.textMuted)
+    )
+}
+
+@Composable
+private fun SyncedLyricsView(
+    state: MainUiState,
+    offsetMs: Long,
+    onSeek: (Long) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onOpenLyricsSearch: () -> Unit
+) {
+    val theme = LocalZoroTheme.current
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LyricsControlBar(
+            offsetMs = offsetMs,
+            onAdjustOffset = onAdjustOffset,
+            onResetOffset = onResetOffset,
+            onOpenLyricsSearch = onOpenLyricsSearch
+        )
+        if (state.isLoadingLyrics) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = theme.accent)
+            }
+            return@Column
+        }
+        if (state.lyrics.hasSynced) {
+            val lines = state.lyrics.syncedLines
+            val effectivePos = (state.positionMs + offsetMs).coerceAtLeast(0L)
+            val activeIndex = lines.indexOfLast { it.timestampMs <= effectivePos }.coerceAtLeast(0)
+            val listState = rememberLazyListState()
+            LaunchedEffect(activeIndex) {
+                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                itemsIndexed(lines) { index, line ->
+                    val isActive = index == activeIndex
+                    Text(
+                        text = line.text,
+                        fontSize = if (isActive) 22.sp else 17.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isActive) theme.textPrimary else theme.textMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSeek((line.timestampMs - offsetMs).coerceAtLeast(0L)) }
+                            .padding(horizontal = 8.dp)
+                    )
+                }
+            }
+        } else if (!state.lyrics.plainText.isNullOrBlank()) {
+            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                item {
+                    Text(
+                        text = state.lyrics.plainText.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = theme.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("No lyrics found — try Search above.", color = theme.textMuted)
+            }
         }
     }
 }
@@ -1528,11 +1763,15 @@ private fun SyncedLyricsView(
 @Composable
 private fun KaraokeModeView(
     state: MainUiState,
+    offsetMs: Long,
     vocalReduction: Float,
     pitchSemitones: Int,
     isFindingInstrumental: Boolean,
     isInstrumentalActive: Boolean,
     onSeek: (Long) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onOpenLyricsSearch: () -> Unit,
     onVocalReductionChange: (Float) -> Unit,
     onPitchChange: (Int) -> Unit,
     onFindInstrumental: () -> Unit,
@@ -1541,8 +1780,14 @@ private fun KaraokeModeView(
     val theme = LocalZoroTheme.current
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        LyricsControlBar(
+            offsetMs = offsetMs,
+            onAdjustOffset = onAdjustOffset,
+            onResetOffset = onResetOffset,
+            onOpenLyricsSearch = onOpenLyricsSearch
+        )
         // Big glowing stage lyrics
         Box(
             modifier = Modifier
@@ -1565,7 +1810,8 @@ private fun KaraokeModeView(
                 state.isLoadingLyrics -> CircularProgressIndicator(color = theme.accent)
                 state.lyrics.hasSynced -> {
                     val lines = state.lyrics.syncedLines
-                    val activeIndex = lines.indexOfLast { it.timestampMs <= state.positionMs }.coerceAtLeast(0)
+                    val effectivePos = (state.positionMs + offsetMs).coerceAtLeast(0L)
+                    val activeIndex = lines.indexOfLast { it.timestampMs <= effectivePos }.coerceAtLeast(0)
                     val listState = rememberLazyListState()
                     LaunchedEffect(activeIndex) {
                         listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
@@ -1596,7 +1842,7 @@ private fun KaraokeModeView(
                                     .alpha(alpha)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (isActive) theme.accent.copy(alpha = 0.16f) else Color.Transparent)
-                                    .clickable { onSeek(line.timestampMs) }
+                                    .clickable { onSeek((line.timestampMs - offsetMs).coerceAtLeast(0L)) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }

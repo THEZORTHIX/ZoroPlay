@@ -3,6 +3,7 @@ package com.zoroplay.app.ui
 import android.app.Application
 import android.content.ComponentName
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.palette.graphics.Palette
@@ -18,12 +19,14 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.zoroplay.app.ZoroPlayApp
 import com.zoroplay.app.data.auth.AuthSession
+import com.zoroplay.app.data.backup.BackupManager
 import com.zoroplay.app.data.db.PlayEventEntity
 import com.zoroplay.app.data.db.PlaylistEntity
 import com.zoroplay.app.data.db.PlaylistTrackCrossRef
 import com.zoroplay.app.data.db.TrackEntity
 import com.zoroplay.app.data.listen.RoomConnectionState
 import com.zoroplay.app.data.lyrics.LyricsPayload
+import com.zoroplay.app.data.lyrics.LyricsSearchCandidate
 import com.zoroplay.app.data.update.ApkUpdateInstaller
 import com.zoroplay.app.data.update.AppUpdateChecker
 import com.zoroplay.app.data.update.UpdateCheckResult
@@ -163,6 +166,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _karaokeOriginalTrack = MutableStateFlow<Track?>(null)
     val karaokeOriginalTrack: StateFlow<Track?> = _karaokeOriginalTrack.asStateFlow()
+
+    private val _lyricsOffsetMs = MutableStateFlow(0L)
+    val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
+
+    private val _lyricsSearchResults = MutableStateFlow<List<LyricsSearchCandidate>>(emptyList())
+    val lyricsSearchResults: StateFlow<List<LyricsSearchCandidate>> = _lyricsSearchResults.asStateFlow()
+
+    private val _isSearchingLyrics = MutableStateFlow(false)
+    val isSearchingLyrics: StateFlow<Boolean> = _isSearchingLyrics.asStateFlow()
 
     private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
     val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
@@ -598,6 +610,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeCandidateIndex = 0
         didFreshReResolve = false
         _karaokeOriginalTrack.value = null
+        _lyricsOffsetMs.value = 0L
         flushActivePlayEvent()
         trackingTrackId = track.id
         trackingEventId = null
@@ -918,6 +931,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(openPlaylist = null) }
             }
             _uiState.update { it.copy(statusBanner = "Playlist deleted") }
+        }
+    }
+
+    fun renameLocalPlaylist(playlistId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            dao.renamePlaylist(playlistId, trimmed)
+            _uiState.update { state ->
+                val cur = state.openPlaylist
+                if (cur?.localId == playlistId) state.copy(openPlaylist = cur.copy(title = trimmed))
+                else state
+            }
+            showBanner("Renamed playlist to \"$trimmed\"")
+        }
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        _lyricsOffsetMs.value = (_lyricsOffsetMs.value + deltaMs).coerceIn(-15_000L, 15_000L)
+    }
+
+    fun resetLyricsOffset() {
+        _lyricsOffsetMs.value = 0L
+    }
+
+    fun searchLyricsManual(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            _isSearchingLyrics.value = true
+            val results = withContext(Dispatchers.IO) {
+                app.lrcLib.searchCandidates(trimmed)
+            }
+            _lyricsSearchResults.value = results
+            _isSearchingLyrics.value = false
+        }
+    }
+
+    fun selectManualLyrics(candidate: LyricsSearchCandidate) {
+        _uiState.update { it.copy(lyrics = candidate.payload) }
+        _lyricsOffsetMs.value = 0L
+        showBanner("Loaded lyrics: ${candidate.title}")
+    }
+
+    fun clearLyricsSearchResults() {
+        _lyricsSearchResults.value = emptyList()
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                BackupManager.exportToUri(
+                    context = app,
+                    uri = uri,
+                    dao = dao,
+                    searchHistory = app.searchHistory,
+                    notRecommendStore = app.notRecommendStore
+                )
+            }
+            res.onSuccess { summary ->
+                showBanner("Backup saved (${summary.likedCount} likes, ${summary.playlistCount} playlists, ${summary.statCount} plays)")
+            }.onFailure { err ->
+                showBanner("Backup failed: ${err.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                BackupManager.importFromUri(
+                    context = app,
+                    uri = uri,
+                    dao = dao,
+                    searchHistory = app.searchHistory,
+                    notRecommendStore = app.notRecommendStore
+                )
+            }
+            res.onSuccess { summary ->
+                showBanner("Restored ${summary.likedCount} likes, ${summary.playlistCount} playlists, ${summary.statCount} plays")
+            }.onFailure { err ->
+                showBanner("Restore failed: ${err.message ?: "invalid backup file"}")
+            }
+        }
+    }
+
+    fun playFromDeepLinkVideoId(videoId: String, onStarted: () -> Unit) {
+        viewModelScope.launch {
+            showBanner("Opening YouTube link...")
+            val track = withContext(Dispatchers.IO) {
+                app.innerTube.getTrackMetadata(videoId)
+            } ?: Track(id = videoId, title = "YouTube Track", artist = "YouTube")
+            playTrackWithRadio(track)
+            onStarted()
         }
     }
 

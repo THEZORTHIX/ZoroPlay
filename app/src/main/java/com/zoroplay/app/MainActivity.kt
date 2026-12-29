@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,9 +85,12 @@ private enum class AppTab(val icon: ImageVector, val label: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingDeepLinkState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingDeepLinkState.value = extractDeepLinkUrl(intent)
         setContent {
             val app = application as ZoroPlayApp
             val appearance by app.appearancePrefs.state.collectAsState()
@@ -96,14 +100,32 @@ class MainActivity : ComponentActivity() {
                 glassOpacity = appearance.glassOpacity,
                 liquidWaterEnabled = appearance.liquidWaterEnabled
             ) {
-                ZoroPlayRoot()
+                ZoroPlayRoot(
+                    deepLinkUrl = pendingDeepLinkState.value,
+                    onConsumeDeepLink = { pendingDeepLinkState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLinkUrl(intent)?.let { pendingDeepLinkState.value = it }
+    }
+
+    private fun extractDeepLinkUrl(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        return intent.dataString?.takeIf { it.isNotBlank() }
     }
 }
 
 @Composable
-private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
+private fun ZoroPlayRoot(
+    deepLinkUrl: String? = null,
+    onConsumeDeepLink: () -> Unit = {},
+    vm: MainViewModel = viewModel()
+) {
     val state by vm.uiState.collectAsState()
     val likedTracks by vm.likedTracks.collectAsState()
     val downloadedTracks by vm.downloadedTracks.collectAsState()
@@ -121,6 +143,9 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     val karaokePitchSemitones by vm.karaokePitchSemitones.collectAsState()
     val isFindingKaraokeTrack by vm.isFindingKaraokeTrack.collectAsState()
     val karaokeOriginalTrack by vm.karaokeOriginalTrack.collectAsState()
+    val lyricsOffsetMs by vm.lyricsOffsetMs.collectAsState()
+    val lyricsSearchResults by vm.lyricsSearchResults.collectAsState()
+    val isSearchingLyrics by vm.isSearchingLyrics.collectAsState()
     val isImportingPlaylist by vm.isImportingPlaylist.collectAsState()
     val importPlaylistError by vm.importPlaylistError.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
@@ -141,11 +166,39 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var importInitialUrl by remember { mutableStateOf("") }
     var showRecapScreen by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showListenScreen by remember { mutableStateOf(false) }
     var trackToAddToPlaylist by remember { mutableStateOf<Track?>(null) }
     var trackToMute by remember { mutableStateOf<Track?>(null) }
+
+    LaunchedEffect(deepLinkUrl) {
+        val raw = deepLinkUrl ?: return@LaunchedEffect
+        val parsed = runCatching { Uri.parse(raw) }.getOrNull()
+        if (parsed != null) {
+            val host = parsed.host.orEmpty().lowercase()
+            val path = parsed.path.orEmpty()
+            val listId = parsed.getQueryParameter("list")
+            val videoId = when {
+                host == "youtu.be" -> parsed.lastPathSegment
+                else -> parsed.getQueryParameter("v")
+            }
+            when {
+                !listId.isNullOrBlank() && (path.startsWith("/playlist") || videoId.isNullOrBlank()) -> {
+                    vm.clearImportError()
+                    importInitialUrl = raw
+                    showImportDialog = true
+                }
+                !videoId.isNullOrBlank() -> {
+                    vm.playFromDeepLinkVideoId(videoId) {
+                        isPlayerExpanded = true
+                    }
+                }
+            }
+        }
+        onConsumeDeepLink()
+    }
 
     // Proper Android Back button / gesture navigation
     BackHandler(
@@ -202,6 +255,8 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                 onTogglePythonResolver = vm::setUsePythonResolver,
                 onResolverUrlChange = vm::setResolverUrl,
                 onCheckUpdates = { vm.checkForUpdates(manual = true) },
+                onExportBackup = vm::exportBackup,
+                onImportBackup = vm::importBackup,
                 onAccountClick = { showLoginDialog = true }
             )
 
@@ -340,11 +395,13 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                             onSyncYouTube = vm::syncYouTubeLibrary,
                             onCreatePlaylist = vm::createPlaylist,
                             onOpenLocalPlaylist = vm::openLocalPlaylist,
+                            onRenameLocalPlaylist = vm::renameLocalPlaylist,
                             onDeleteLocalPlaylist = vm::deleteLocalPlaylist,
                             onOpenRemotePlaylist = vm::openRemotePlaylist,
                             onDeleteDownload = vm::deleteOfflineDownload,
                             onOpenImportPlaylist = {
                                 vm.clearImportError()
+                                importInitialUrl = ""
                                 showImportDialog = true
                             },
                             onOpenRecap = { showRecapScreen = true },
@@ -424,6 +481,9 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     karaokePitchSemitones = karaokePitchSemitones,
                     isFindingKaraokeTrack = isFindingKaraokeTrack,
                     isKaraokeInstrumentalActive = karaokeOriginalTrack != null,
+                    lyricsOffsetMs = lyricsOffsetMs,
+                    lyricsSearchResults = lyricsSearchResults,
+                    isSearchingLyrics = isSearchingLyrics,
                     onCollapse = { isPlayerExpanded = false },
                     onTogglePlay = vm::togglePlayPause,
                     onSeek = vm::seekTo,
@@ -444,6 +504,11 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
                     onKaraokePitchChange = vm::setKaraokePitchSemitones,
                     onFindKaraokeVersion = vm::findAndPlayKaraokeVersion,
                     onRestoreOriginalFromKaraoke = vm::restoreOriginalFromKaraoke,
+                    onAdjustLyricsOffset = vm::adjustLyricsOffset,
+                    onResetLyricsOffset = vm::resetLyricsOffset,
+                    onSearchLyricsManual = vm::searchLyricsManual,
+                    onSelectManualLyrics = vm::selectManualLyrics,
+                    onClearLyricsSearchResults = vm::clearLyricsSearchResults,
                     onOpenArtist = { artistName ->
                         isPlayerExpanded = false
                         vm.openArtistByName(artistName)
@@ -482,14 +547,19 @@ private fun ZoroPlayRoot(vm: MainViewModel = viewModel()) {
             ImportPlaylistDialog(
                 isImporting = isImportingPlaylist,
                 errorText = importPlaylistError,
+                initialUrl = importInitialUrl,
                 onImport = { url, customName ->
                     vm.importYouTubePlaylist(url, customName) { ok ->
-                        if (ok) showImportDialog = false
+                        if (ok) {
+                            showImportDialog = false
+                            importInitialUrl = ""
+                        }
                     }
                 },
                 onDismiss = {
                     vm.clearImportError()
                     showImportDialog = false
+                    importInitialUrl = ""
                 }
             )
         }

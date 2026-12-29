@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,11 +37,12 @@ import com.zoroplay.app.ui.theme.ZoroAccentWarm
 fun ImportPlaylistDialog(
     isImporting: Boolean,
     errorText: String?,
+    initialUrl: String = "",
     onImport: (urlOrId: String, customName: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val theme = LocalZoroTheme.current
-    var urlInput by remember { mutableStateOf("") }
+    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
     var customName by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = { if (!isImporting) onDismiss() }) {
@@ -57,7 +58,7 @@ fun ImportPlaylistDialog(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Rounded.PlaylistPlay,
+                        Icons.AutoMirrored.Rounded.PlaylistPlay,
                         contentDescription = null,
                         tint = theme.accent,
                         modifier = Modifier.size(26.dp)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
@@ -33,18 +34,19 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -870,6 +873,7 @@ fun LibraryScreen(
     onSyncYouTube: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onOpenLocalPlaylist: (PlaylistEntity) -> Unit,
+    onRenameLocalPlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeleteLocalPlaylist: (Long) -> Unit,
     onOpenRemotePlaylist: (AlbumSummary) -> Unit,
     onDeleteDownload: (String) -> Unit,
@@ -885,6 +889,8 @@ fun LibraryScreen(
 ) {
     val active = LocalZoroTheme.current
     var newPlaylistName by remember { mutableStateOf("") }
+    var playlistToRename by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(LibraryFilter.ALL) }
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
 
@@ -914,7 +920,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Rounded.PlaylistPlay, null, tint = active.accent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null, tint = active.accent, modifier = Modifier.size(18.dp))
                             Text("Import", style = MaterialTheme.typography.labelSmall, color = active.textPrimary)
                         }
                     }
@@ -1137,6 +1143,12 @@ fun LibraryScreen(
                                 Text(playlist.name, style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                                 Text("Local playlist", style = MaterialTheme.typography.labelSmall, color = active.textMuted)
                             }
+                            IconButton(onClick = {
+                                playlistToRename = playlist
+                                renameDraft = playlist.name
+                            }) {
+                                Icon(Icons.Rounded.Edit, "Rename playlist", tint = active.textSecondary)
+                            }
                             IconButton(onClick = { onDeleteLocalPlaylist(playlist.id) }) {
                                 Icon(Icons.Rounded.DeleteOutline, "Delete playlist", tint = active.textSecondary)
                             }
@@ -1237,6 +1249,44 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    playlistToRename?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { playlistToRename = null },
+            containerColor = active.solidCard,
+            title = { Text("Rename playlist", color = active.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    placeholder = { Text("Playlist name", color = active.textMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = active.accent,
+                        unfocusedBorderColor = active.glassBorderTop,
+                        focusedTextColor = active.textPrimary,
+                        unfocusedTextColor = active.textPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renameDraft.isNotBlank()) onRenameLocalPlaylist(pl.id, renameDraft)
+                        playlistToRename = null
+                    }
+                ) {
+                    Text("Save", color = active.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToRename = null }) {
+                    Text("Cancel", color = active.textSecondary)
+                }
+            }
+        )
     }
 }
 

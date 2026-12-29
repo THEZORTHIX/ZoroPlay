@@ -522,6 +522,38 @@ class InnerTube(
         return tracks.distinctBy { it.id }.take(24)
     }
 
+    /**
+     * Fetches basic track metadata for a single videoId (used for deep links).
+     */
+    suspend fun getTrackMetadata(videoId: String): Track? {
+        if (cookie.isNullOrBlank() && visitorData.isNullOrBlank()) {
+            ensureVisitorData()
+        }
+        val response = runCatching {
+            postRaw(
+                endpoint = "player",
+                profile = InnerTubeClientProfile.WEB_REMIX,
+                body = contextBody(InnerTubeClientProfile.WEB_REMIX) {
+                    put("videoId", videoId)
+                }
+            )
+        }.getOrNull() ?: return null
+        val details = response["videoDetails"]?.jsonObject ?: return null
+        val title = details["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null
+        val author = details["author"]?.jsonPrimitive?.content?.removeSuffix(" - Topic")?.trim().orEmpty()
+            .ifBlank { "Unknown Artist" }
+        val durationSec = details["lengthSeconds"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        val thumb = details["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+            ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+        return Track(
+            id = videoId,
+            title = title,
+            artist = author,
+            durationSec = durationSec,
+            thumbnailUrl = thumb
+        )
+    }
+
     suspend fun getAudioStream(videoId: String): AudioStream? =
         getAudioStreamWithError(videoId).first
 

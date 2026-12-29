@@ -43,6 +43,11 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WaterDrop
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,11 +111,23 @@ fun SettingsScreen(
     onTogglePythonResolver: (Boolean) -> Unit,
     onResolverUrlChange: (String) -> Unit,
     onCheckUpdates: () -> Unit,
+    onExportBackup: (Uri) -> Unit = {},
+    onImportBackup: (Uri) -> Unit = {},
     onAccountClick: () -> Unit
 ) {
     val active = LocalZoroTheme.current
     val context = LocalContext.current
     val cacheMb = "%.1f MB".format(cacheSizeBytes / (1024.0 * 1024.0))
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportBackup(uri)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -659,6 +676,62 @@ fun SettingsScreen(
             }
         }
 
+        // BACKUP & RESTORE
+        item { SectionHeader("Backup & Restore") }
+        item {
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Save your liked songs, playlists, My Recap stats, search history, and hidden tracks to a JSON file.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = active.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            tint = active.accent.copy(alpha = 0.22f),
+                            onClick = { exportLauncher.launch("zoroplay-backup.json") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.FileUpload, null, tint = active.accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export", style = MaterialTheme.typography.labelLarge, color = active.accent)
+                            }
+                        }
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            tint = active.glassTintMedium,
+                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.FileDownload, null, tint = active.textPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import", style = MaterialTheme.typography.labelLarge, color = active.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ACCOUNT & ABOUT
         item { SectionHeader("Account & About") }
         item {
@@ -722,7 +795,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = active.textSecondary)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("ZoroPlay v0.7.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
+                        Text("ZoroPlay v0.8.0", style = MaterialTheme.typography.titleMedium, color = active.textPrimary)
                         Text(
                             "Powered by NewPipeExtractor, InnerTube, Media3 & LRCLIB",
                             style = MaterialTheme.typography.labelSmall,

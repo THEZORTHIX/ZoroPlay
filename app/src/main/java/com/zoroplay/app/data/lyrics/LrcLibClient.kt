@@ -40,6 +40,15 @@ data class LyricsPayload(
     val isEmpty: Boolean get() = syncedLines.isEmpty() && plainText.isNullOrBlank()
 }
 
+data class LyricsSearchCandidate(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val durationSec: Long,
+    val hasSynced: Boolean,
+    val payload: LyricsPayload
+)
+
 class LrcLibClient(
     private val client: HttpClient = HttpClient(OkHttp) {
         install(ContentNegotiation) {
@@ -95,6 +104,31 @@ class LrcLibClient(
         }
 
         return LyricsPayload()
+    }
+
+    suspend fun searchCandidates(query: String): List<LyricsSearchCandidate> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val results = runCatching {
+            client.get("https://lrclib.net/api/search") {
+                parameter("q", trimmed)
+            }.body<List<LrcLibResponse>>()
+        }.getOrNull().orEmpty()
+
+        return results
+            .filter { !it.syncedLyrics.isNullOrBlank() || !it.plainLyrics.isNullOrBlank() }
+            .sortedByDescending { !it.syncedLyrics.isNullOrBlank() }
+            .take(15)
+            .mapIndexed { idx, res ->
+                LyricsSearchCandidate(
+                    id = res.id ?: idx.toLong(),
+                    title = res.trackName ?: trimmed,
+                    artist = res.artistName ?: "Unknown Artist",
+                    durationSec = res.duration?.toLong() ?: 0L,
+                    hasSynced = !res.syncedLyrics.isNullOrBlank(),
+                    payload = toPayload(res)
+                )
+            }
     }
 
     private fun pickBest(candidates: List<LrcLibResponse>, durationSec: Long): LrcLibResponse? {
